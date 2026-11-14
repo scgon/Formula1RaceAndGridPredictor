@@ -1,6 +1,6 @@
 # Formula 1 Race & Grid Predictor
 
-A Python project that predicts Formula 1 race results, qualifying grids, final championship standings, weekend milestone outcomes, and optimal F1 Fantasy lineups using historical data from fastf1 and machine learning models built with scikit-learn.
+A Python project that predicts Formula 1 race results, qualifying grids, final championship standings, weekend milestone outcomes, optimal F1 Fantasy lineups, and the outcome of hypothetical races built from a custom qualifying grid, using historical data from fastf1 and machine learning models built with scikit-learn.
 
 [![Tests](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml/badge.svg)](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml)
 
@@ -8,13 +8,14 @@ Live app: https://formula1predictions.streamlit.app
 
 ## Overview
 
-This project combines five independent prediction pipelines with a Streamlit web app:
+This project combines six independent prediction pipelines with a Streamlit web app:
 
 - Race prediction: predict finishing positions for an upcoming or completed race
 - Grid prediction: predict qualifying positions for an upcoming or completed qualifying session
 - Championship prediction: project the final drivers' or constructors' championship points table as of any completed round
 - Milestone predictions: predict one selected target per run, such as pole sitter, race winner, race podium (top-three finish), first retirement, fastest lap, sprint pole, sprint winner, or championship winner
 - F1 Fantasy optimizer: predict driver fantasy points, then optimize five drivers, two constructors, and a DRS booster under a budget cap
+- Custom race prediction: design a hypothetical race from a qualifying order you supply and predict how it would have finished
 
 The app and the CLI both use the same shared data-loading and training logic, so results stay consistent across interfaces.
 
@@ -30,6 +31,7 @@ The app and the CLI both use the same shared data-loading and training logic, so
 │   ├── predict_championship.py    # championship standings pipeline
 │   ├── predict_extras.py          # milestone pipeline
 │   ├── predict_fantasy.py         # fantasy scoring, prediction and lineup optimizer
+│   ├── predict_custom_race.py     # hypothetical race from a user-supplied grid
 │   └── ...
 ├── webapp/
 │   ├── _bootstrap.py              # stale-module guard for live code pulls
@@ -39,6 +41,7 @@ The app and the CLI both use the same shared data-loading and training logic, so
 │   ├── page_championship.py       # championship prediction page
 │   ├── page_extras.py             # milestone prediction page
 │   ├── page_fantasy.py            # fantasy lineup optimizer page
+│   ├── page_custom_race.py        # custom (hypothetical) race page
 │   └── webapp_common.py           # app glue, logging, tables, charts, run wrappers
 ├── notebooks/
 │   ├── race_predictions.ipynb     # interactive race pipeline notebook
@@ -53,6 +56,7 @@ The app and the CLI both use the same shared data-loading and training logic, so
 │   └── opencode.yml               # optional /oc or /opencode comment workflow
 ├── data/                          # bundled season CSVs and team_colors.csv
 ├── cache/                         # fastf1 session cache (gitignored)
+├── graphify-out/                  # committed codebase knowledge graph (graph.json + report + viz)
 ├── requirements.txt               # project dependencies
 ├── requirements-dev.txt           # test dependencies (pytest)
 ├── pytest.ini                     # pytest configuration (testpaths, slow marker)
@@ -81,7 +85,39 @@ The project uses fastf1 historical data plus a local cache layer:
   than pinning it for the process lifetime. If a refresh fails, it serves the
   last good schedule and retries on a later rerun.
 
+The championship and custom-race pipelines read the bundled race CSVs only —
+the championship pipeline derives sprint points from them and the custom-race
+pipeline designs a race from them, so neither ever downloads a session of its
+own.
+
 This matters because fastf1 has a hard rate limit for uncached API calls. The project treats rate-limit exhaustion as a soft stop: fetched rounds are saved, and the next run resumes from where it left off. The data refresh flow is designed to avoid cold-start bulk downloads from a live app container.
+
+## Codebase knowledge graph
+
+The repository ships a prebuilt [graphify](https://pypi.org/project/graphifyy/)
+knowledge graph of its own source in `graphify-out/` — every module, function
+and call edge, clustered into communities. It is committed, so it is available
+without building anything:
+
+```bash
+pip install graphifyy
+
+graphify query "How does the fitted-model cache work?"      # cross-module context
+graphify path "train_or_load" "predict_custom_race" --undirected
+graphify explain "custom_predictions"                       # one node + its neighbours
+graphify affected "train_or_load"                           # what depends on it
+graphify god-nodes --top 10                                 # the architectural hubs
+```
+
+It answers "who calls this?", "what breaks if I change it?" and "how do these
+modules connect?" in one call — much faster than grepping through the whole
+repo. After changing code, refresh it with `graphify update .` (incremental,
+no API key needed) and commit the updated `graphify-out/`.
+
+`graphify-out/GRAPH_REPORT.md` is a plain-language architecture report and
+`graphify-out/graph.html` an interactive map — both are worth opening when you
+are new to the project. See [AGENTS.md](AGENTS.md#graphify--codebase-knowledge-graph)
+for the full workflow.
 
 ## Requirements
 
@@ -111,7 +147,7 @@ From the repo root:
 python -m streamlit run app.py
 ```
 
-The app has six pages:
+The app has seven pages:
 
 - Home: next race, data status, methodology overview
 - Race prediction: finish prediction and backtest analysis
@@ -119,6 +155,7 @@ The app has six pages:
 - Championship prediction: projected final points table for drivers or constructors
 - Milestones & extras: pick one milestone model and review driver probabilities
 - Fantasy optimizer: select the highest-scoring legal roster under the budget cap
+- Custom race: build a hypothetical race from your own qualifying order and see how it would finish
 
 ### CLI pipelines
 
@@ -152,6 +189,18 @@ python -u pipelines/predict_extras.py --next --milestone champion
 python -u pipelines/predict_fantasy.py --next
 python -u pipelines/predict_fantasy.py --season 2025 --predict-round 12 --budget 100
 
+# Hypothetical race: the season's last bundled round with its real grid
+python -u pipelines/predict_custom_race.py
+
+# Hypothetical race: a specific round, with your own qualifying order
+# (the order must list every driver of that round exactly once)
+python -u pipelines/predict_custom_race.py --season 2025 --round 5 \
+    --grid "VER,PIA,RUS,LEC,ANT,SAI,HAM,TSU,GAS,NOR,ALB,LAW,ALO,HAD,BEA,STR,DOO,HUL,OCO,BOR"
+
+# Hypothetical race with a renamed circuit label and the optimized profile
+python -u pipelines/predict_custom_race.py --season 2026 --round 10 \
+    --circuit "Mexico City Grand Prix" --model optimized
+
 # Specific season and round
 python -u pipelines/predict_race.py --season 2025 --predict-round 12
 python -u pipelines/predict_grid.py --season 2025 --predict-round 12
@@ -184,6 +233,24 @@ Common flags:
 -q, --quiet
 -v, --verbose
 ```
+
+The custom-race pipeline has its own small flag set (it never downloads a
+session and always trains both models):
+
+```text
+--season YEAR
+--round N                # round to predict (default: the season's last bundled round)
+--circuit NAME           # circuit label (default: the round's event name)
+--grid "VER,PIA,..."     # qualifying order as driver codes (default: the round's real grid)
+--min-train-rounds N
+--model {fast,optimized}
+--no-model-cache
+-q, --quiet
+-v, --verbose
+```
+
+The `--grid` order must name **every driver of the target round exactly
+once** — a duplicate or a missing driver is rejected with a clear error.
 
 ## Pipeline architecture
 
@@ -255,6 +322,21 @@ The fantasy pipeline predicts each driver's expected official F1 Fantasy score f
 
 The delta model predicts deviation from each driver's prior season form; the direct model predicts absolute fantasy points. Both use shifted driver/team form, practice pace, qualifying/grid information, sprint results when available, points, and DNF rate. Team aggregates are calculated at team-round granularity before shifting, preventing the second driver in a round from seeing current-round information. For the current season, prices are fetched from the official public F1 Fantasy game-day feed (`fantasy.formula1.com/feeds/drivers/...`) for the selected target round, including transfer-aware active-driver handling and constructor-name aliases. `data/fantasy_prices.csv` is retained as an offline fallback, followed by bounded performance-based estimates only for assets missing from both sources. Rolling backtests compare the model lineup with a season-form baseline and the hindsight-optimal dream lineup.
 
+### 6) Custom race pipeline (`pipelines/predict_custom_race.py`)
+
+This pipeline predicts a **hypothetical** race: you design the starting grid and the model says how that race would have ended. Like the championship pipeline it reads no live session at all — everything comes from the bundled `data/season_*.csv` files.
+
+Key behavior:
+
+- The custom race is anchored on a real round of a reference season — only the **grid** is replaced. The round's circuit, driver roster and season context are the real ones.
+- The round's own rows are *replaced* by the custom ones (not added to), so neither the form features nor the circuit feature can see the race the custom grid stands in for.
+- Training uses every race *before* that round: all earlier bundled seasons plus the reference season's earlier rounds. The custom grid is therefore scored out of sample, exactly like the rolling backtest.
+- Only pre-race information is used: the grid, driver and team form, points so far, and circuit history. A hypothetical race has no qualifying classification, no practice pace and no sprint result, so the race pipeline's quali-gap/practice/sprint features are deliberately excluded.
+- Two models mirror the race pipeline: **gain** (positions gained relative to the custom grid) and **direct** (absolute finishing position). The grid order itself is the baseline.
+- Circuit names are normalized with an alias table (`Brazilian`→`São Paulo`, `Mexican`→`Mexico City`, `Sakhir`→`Bahrain`, `70th Anniversary`→`British`, `Styrian`→`Austrian`, `Tuscan`→`Italian`), so a driver's history at a circuit is not split across the eras it was renamed in.
+- The rolling backtest of the reference season is printed first, so you can see how the model behaves on that season's real grids before trusting the hypothetical one.
+- The optimized profile's hyperparameter search is bounded (4 splits / 40 training rounds) because the training pool spans every earlier season.
+
 ## Model profiles
 
 The project supports two model profiles:
@@ -262,7 +344,7 @@ The project supports two model profiles:
 - `fast` — fixed hyperparameters, quick and deterministic
 - `optimized` — randomized tuning over a seeded search space before fitting each final model
 
-For the race and grid models, tuning minimizes pooled MAE across rolling validation folds. For the championship pipeline, tuning minimizes pooled MAE over leave-one-season-out folds (the fold key is the season year). For the milestone pipeline, tuning minimizes pooled log loss.
+For the race and grid models, tuning minimizes pooled MAE across rolling validation folds. For the championship pipeline, tuning minimizes pooled MAE over leave-one-season-out folds (the fold key is the season year). For the milestone pipeline, tuning minimizes pooled log loss. The custom-race model minimizes pooled MAE like the race pipeline, but with a bounded search window (4 splits, 40 training rounds) because its training pool spans every earlier season.
 
 The fast profile is the default. The optimized profile is slower but often yields better backtest performance. When no candidate beats the fast defaults clearly, the model falls back to the fast hyperparameters.
 
@@ -303,6 +385,13 @@ Milestone features vary by target:
 - championship model: title standings state (corrected points, position, gap to the leader, rounds remaining) plus driver form, reliability and practice pace
 - fantasy model: shifted driver/team fantasy scoring form, practice and qualifying pace, sprint results, points, and DNF rate; the optimizer enforces five drivers, two constructors, and one DRS booster under the cap
 
+Custom race features are the pre-race subset a hypothetical grid can carry:
+
+- the custom grid slot and the team's identity
+- driver form (last finish, three-round rolling average, season average) and team form
+- driver and team points so far
+- circuit history: the driver's and the team's average finish at that circuit before, across all bundled seasons
+
 The project is careful about unsupported/NaN feature columns: if a training split has a column with all NaN values, the training logic drops it rather than crashing, which is critical for early-round training and for pre-session predictions.
 
 ## Web app behavior
@@ -317,6 +406,7 @@ Pages:
 - Championship prediction
 - Milestones & extras
 - Fantasy optimizer
+- Custom race
 
 App details:
 
@@ -329,6 +419,14 @@ App details:
 - The extras probability table uses a theme-aware blue heat map; dark mode
   uses a stronger, lighter ramp so probabilities remain readable
 - Prediction pages also include feature-importance charts and point-based summaries for podium/pole scoring
+
+The **Custom race** page is the one page with its own controls: it offers a
+reference season, a circuit and a model profile in the sidebar, and a grid
+builder in the main area — one dropdown per qualifying position, with
+duplicate drivers blocked. Two autofill buttons populate the remaining
+positions (by championship-points order, or by the circuit's real qualifying
+order) and a third clears the grid. The page needs every position filled
+before it will run.
 
 The code includes a stale-module guard inside `webapp/_bootstrap.py` to keep the app healthy after a live code pull on Streamlit Community Cloud, where new code can be pulled into an already-running app process without restarting Python.
 
@@ -349,10 +447,13 @@ python -m pytest tests -m "not slow"   # fast offline subset (~15s)
 
 It contains:
 
-- offline unit tests for the shared machinery and all five pipelines, run on synthetic frames (feature-engineering shifts, the all-NaN feature guard, target modes, milestone specs, fantasy scoring and budget optimization, end-to-end train/predict cycles, the fitted-model cache — identical re-runs reuse the fitted model instead of retraining)
+- offline unit tests for the shared machinery and the calendar pipelines (race, grid, championship, extras, fantasy), run on synthetic frames (feature-engineering shifts, the all-NaN feature guard, target modes, milestone specs, fantasy scoring and budget optimization, end-to-end train/predict cycles, the fitted-model cache — identical re-runs reuse the fitted model instead of retraining)
 - schema checks over the bundled `data/*.csv`, reusing the same required-column definitions as the data-refresh workflow, so a schema change fails here exactly when it would force a season regeneration
-- CLI `--help` import smoke tests for all five pipelines
+- CLI `--help` import smoke tests for all six pipelines
 - Streamlit AppTest runs: the homepage renders, plus one full Run per prediction page pinned to the last completed round (marked `slow`; these fetch the small season schedule, so they need network)
+
+The custom-race pipeline is covered by the CLI smoke test only — it has no
+unit-test file and no AppTest run yet.
 
 CI (`.github/workflows/tests.yml`) runs the whole suite on pushes and pull requests to main, on a Python 3.12 + 3.14 matrix. Scheduled data-refresh commits use `[skip ci]` and do not trigger it.
 
@@ -366,6 +467,7 @@ python pipelines/predict_grid.py --help
 python pipelines/predict_championship.py --help
 python pipelines/predict_extras.py --help
 python pipelines/predict_fantasy.py --help
+python pipelines/predict_custom_race.py --help
 ```
 
 A representative AppTest loop for page rendering and button execution (the permanent, round-pinned version lives in `tests/test_webapp_apptest.py`):
@@ -394,6 +496,24 @@ PY
 ```
 
 The loop uses the default auto target. Even right after a qualifying session whose results the provider has not ingested yet, it still renders a prediction: such a round downgrades to a pre-quali-style direct-model run (with a printed note) until the classification is available — run again later for the grid-anchored prediction.
+
+The custom-race page is not part of that loop: it refuses to run until every
+qualifying position is filled, so it needs an autofill click first:
+
+```bash
+python - <<'PY'
+from streamlit.testing.v1 import AppTest
+
+at = AppTest.from_file("webapp/page_custom_race.py", default_timeout=900)
+at.run()
+at.button(key="custom_autofill_quali").click()
+at.run()
+at.button(key="custom_race_run").click()
+at.run()
+assert not at.exception and not at.error
+print("webapp/page_custom_race.py OK")
+PY
+```
 
 Notebook verification:
 
@@ -428,12 +548,19 @@ Important notes:
 The project includes a `TODO.md` with the active backlog, including ideas such as:
 
 - weather and track-condition features
-- prediction uncertainty ranges
-- reliability-aware race adjustments
-- cross-season training
-- better driver-change handling
-- ensemble / blended model strategy
-- persist fitted models to skip retraining
+- prediction uncertainty ranges (quantile models or conformal intervals)
+- conditioning the position models on the first-DNF classifier
+- cross-season training for the race and grid pipelines
+- better rookie / driver-change handling
+- circuit-type features, monotonic constraints and recency-weighted training
+- ensembling the gain/anchor and direct models instead of comparing them
+- safety-car and red-flag conditions
+- tyre, telemetry, pit-stop and track-specific history features
+- backfilling the extras bundle so its backtest spans regulation eras
+- prediction history, season scoreboards and CSV downloads in the app
+- shareable run state and a settings-keyed run cache
+- generating the notebooks from the pipeline modules
+- parallelizing the backtest and adding lint/format hooks
 
 The README is intentionally kept current with the codebase; the full backlog is tracked in [TODO.md](TODO.md).
 
