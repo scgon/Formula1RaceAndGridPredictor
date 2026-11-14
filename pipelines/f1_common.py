@@ -9,12 +9,18 @@ cache (train_or_load — an identical re-run reuses the previously fitted model
 instead of retraining), permutation importance and the CLI verbosity gating
 (-q/--quiet, -v/--verbose; the web app runs at the default level). The
 Streamlit app (app.py) builds on the same functions.
+
+It also carries the cross-pipeline feature machinery every model shares:
+the circuit-type encoding (normalised event name -> street / power /
+technical / balanced), the teammate head-to-head helper and the
+recency-sample-weight decay the training fits apply by round distance.
 """
 
 import argparse
 import hashlib
 import os
 import re
+import unicodedata
 import warnings
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -76,6 +82,144 @@ TEAM_CANONICAL_OF = {
 def canonical_team(name) -> str:
     """The franchise-level constructor name used for feature aggregation."""
     return TEAM_CANONICAL_OF.get(str(name), str(name))
+
+
+# ---------------------------------------------------------------------------
+# circuit types
+# ---------------------------------------------------------------------------
+
+# The season CSVs spell the same circuit differently across eras ("Mexican
+# Grand Prix" until 2020, "Mexico City Grand Prix" from 2021; "Brazilian
+# Grand Prix" before the 2021 rename; the 2020 Bahrain race was billed as
+# Sakhir, the 2020 British race as the 70th Anniversary race, the Styrian
+# and Tuscan races as their own). Event-keyed features are therefore keyed
+# on the normalized name with those aliases folded in, so a venue's history
+# is not split across the eras it was renamed in.
+EVENT_ALIASES = {
+    "brazilian": "sao paulo",
+    "mexican": "mexico city",
+    "sakhir": "bahrain",
+    "70th anniversary": "british",
+    "styrian": "austrian",
+    "tuscan": "italian",
+}
+
+
+def normalise_event(value) -> str:
+    """Circuit key: lower case, accent-free, without the 'grand prix' tail."""
+    text = unicodedata.normalize("NFKD", str(value))
+    text = text.encode("ascii", "ignore").decode()
+    text = text.lower().replace("grand prix", " ")
+    text = " ".join(text.split())
+    return EVENT_ALIASES.get(text, text)
+
+
+# Track character per normalized venue key: street circuits (walls, low
+# average speed, qualifying matters most), power tracks (long full-throttle
+# sections), technical tracks (high downforce, corners dominate) and the
+# balanced remainder. A coarse 4-way clustering — enough for the trees to
+# weigh pace signals per track character without hand-tuning per venue.
+CIRCUIT_TYPES = {
+    "monaco": "street",
+    "singapore": "street",
+    "azerbaijan": "street",
+    "saudi arabia": "street",
+    "las vegas": "street",
+    "miami": "street",
+    "canadian": "street",
+    "russian": "street",
+    "italian": "power",
+    "belgian": "power",
+    "austrian": "power",
+    "mexico city": "power",
+    "qatar": "power",
+    "hungarian": "technical",
+    "spanish": "technical",
+    "barcelona": "technical",
+    "chinese": "technical",
+    "dutch": "technical",
+    "japanese": "technical",
+    "emilia romagna": "technical",
+    "united states": "technical",
+    "sao paulo": "technical",
+}
+
+# Fixed integer encoding of the four types (NOT per-frame factorized): every
+# pipeline — including the cross-season ones whose training and prediction
+# frames are featurized separately — must agree on which id is which type.
+CIRCUIT_TYPE_IDS = {"street": 0.0, "power": 1.0, "technical": 2.0, "balanced": 3.0}
+
+#: The type every venue outside the map gets (the safe default: a misnamed
+#: or brand-new event keeps a sensible value instead of crashing or NaN).
+DEFAULT_CIRCUIT_TYPE = "balanced"
+
+
+def circuit_type_id(event) -> float:
+    """Fixed categorical id of one event's track character (see
+    CIRCUIT_TYPES); unknown venues map to the balanced default."""
+    return CIRCUIT_TYPE_IDS[CIRCUIT_TYPES.get(normalise_event(event),
+                                              DEFAULT_CIRCUIT_TYPE)]
+
+
+# ---------------------------------------------------------------------------
+# teammate head-to-head
+# ---------------------------------------------------------------------------
+
+def teammate_value(df: pd.DataFrame, col: str, keys: Sequence[str] = ("round",)) -> pd.Series:
+    """The teammate's value of `col` for every row of a two-driver pairing.
+
+    A pairing is one (round-key, team) group with exactly two rows: each row
+    gets the other driver's value. Groups of any other size (a substitute
+    third entry, a data glitch) and pairs where the teammate's own value is
+    missing produce NaN — there is no comparison to make. `keys` lists the
+    columns that identify one race weekend ("round" within one season's
+    frame; add "season" when the frame spans several).
+    """
+    def _other(values: pd.Series) -> pd.Series:
+        if len(values) == 2:
+            return pd.Series(values.to_numpy()[::-1], index=values.index)
+        return pd.Series(np.nan, index=values.index)
+
+    return df.groupby(list(keys) + ["team"], sort=False)[col].transform(_other)
+
+
+# ---------------------------------------------------------------------------
+# recency weighting
+# ---------------------------------------------------------------------------
+
+#: Half-life of the recency sample-weight decay, in distinct rounds (see
+#: recency_sample_weights): a training round this many distinct rounds older
+#: than the newest one carries half its weight. Within-season pipelines use
+#: the rounds value; the cross-season training pools (fantasy, custom race,
+#: the champion model) a wider one so earlier seasons still teach the
+#: general mapping; the championship pipeline decays by season.
+RECENCY_HALF_LIFE_ROUNDS = 10.0
+RECENCY_HALF_LIFE_POOL_ROUNDS = 40.0
+RECENCY_HALF_LIFE_SEASONS = 4.0
+
+
+def recency_sample_weights(rounds: ArrayLike, half_life: float | None = None) -> np.ndarray:
+    """Exponential decay weights over a training set's round keys.
+
+    Every distinct key (round number, season*1000+round, season year — any
+    sortable key) is mapped to its ordinal position, so the distance between
+    two rows is the number of distinct rounds between them whatever the key
+    spacing; the newest round weighs 1.0 and each `half_life` distinct
+    rounds of age halves the weight. Recent rounds carry more signal about
+    current form, so the fits weight them higher instead of letting every
+    training round count equally. Deterministic: the same key array always
+    yields the same weights.
+    """
+    rounds = np.asarray(rounds)
+    if half_life is None:
+        half_life = RECENCY_HALF_LIFE_ROUNDS
+    unique = np.unique(rounds)
+    if len(unique) <= 1:
+        return np.ones(len(rounds), dtype=float)
+    ordinal = np.searchsorted(unique, rounds).astype(float)
+    distance = float(len(unique) - 1) - ordinal
+    return np.power(0.5, distance / float(half_life))
+
 
 MIN_TRAIN_ROUNDS = 5
 STINT_WINDOW = 5
@@ -487,7 +631,8 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
                          n_iter: int = TUNE_N_ITER,
                          random_state: int = TUNE_RANDOM_STATE,
                          max_splits: int | None = None,
-                         max_train_rounds: int | None = None) -> dict[str, int | float] | None:
+                         max_train_rounds: int | None = None,
+                         sample_weight: ArrayLike | None = None) -> dict[str, int | float] | None:
     """Search TUNED_SEARCH_SPACE for the combination with the lowest
     cross-validated MAE on one model's training set.
 
@@ -507,6 +652,10 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
     hyperparameters by at least TUNE_MIN_IMPROVEMENT (relative MAE) before
     it is adopted — without that margin the search would chase fold noise
     and could end up worse out-of-sample than the fast profile.
+    `sample_weight` (the recency decay of the final fit, sliced per fold)
+    weights each fold's training rows the same way the final fit weights
+    them; the pooled validation error itself stays unweighted so it keeps
+    matching the metric the backtest reports.
 
     Returns the winning parameter dict, or None when the training set
     covers fewer than two rounds (nothing to cross-validate) or no
@@ -529,6 +678,7 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
     # has no form or sprint data) would crash HistGradientBoosting — zero
     # those columns for the fit; a constant column cannot be split on, so
     # the model simply ignores that feature in that fold.
+    weights = None if sample_weight is None else np.asarray(sample_weight, dtype=float)
     fold_sets = []
     for r in val_rounds:
         train_mask = rounds < r
@@ -541,7 +691,9 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
         if all_nan.any():
             X_train = X_train.copy()
             X_train[:, all_nan] = 0.0
-        fold_sets.append((X_train, y[train_mask], X[rounds == r], y[rounds == r]))
+        fold_weights = None if weights is None else weights[train_mask]
+        fold_sets.append((X_train, y[train_mask], fold_weights,
+                          X[rounds == r], y[rounds == r]))
 
     keys = list(TUNED_SEARCH_SPACE)
     combos = list(product(*(TUNED_SEARCH_SPACE[key] for key in keys)))
@@ -554,14 +706,17 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
 
     def pooled_mae(combo):
         errors = []
-        for X_train, y_train, X_val, y_val in fold_sets:
+        for X_train, y_train, w_train, X_val, y_val in fold_sets:
             model = HistGradientBoostingRegressor(
                 categorical_features=categorical_features,
                 random_state=random_state,
                 loss="absolute_error",
                 **dict(zip(keys, combo)),
             )
-            model.fit(X_train, y_train)
+            if w_train is None:
+                model.fit(X_train, y_train)
+            else:
+                model.fit(X_train, y_train, sample_weight=w_train)
             errors.append(np.abs(model.predict(X_val) - y_val))
         return float(np.concatenate(errors).mean())
 
@@ -588,15 +743,17 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
 
 def tune_classifier(X, y, rounds, categorical_features=None,
                     n_iter=TUNE_N_ITER, random_state=TUNE_RANDOM_STATE,
-                    max_splits=None, max_train_rounds=None):
+                    max_splits=None, max_train_rounds=None,
+                    sample_weight=None):
     """Classifier twin of tune_hyperparameters: search TUNED_SEARCH_SPACE
     for the combination with the lowest pooled cross-validated log loss on
     one model's training set (same rolling folds, same seeded candidate
     sampling, same minimum-improvement rule and fast-values fallback, and
     the same optional most-recent-rounds `max_splits` / `max_train_rounds`
-    restrictions). Folds whose training share contains a single class are
-    skipped — a classifier cannot be fit on them; when no fold is usable
-    every candidate ties at infinity and None (fast values) is returned.
+    restrictions and per-fold `sample_weight` recency decay). Folds whose
+    training share contains a single class are skipped — a classifier
+    cannot be fit on them; when no fold is usable every candidate ties at
+    infinity and None (fast values) is returned.
     """
     X = np.asarray(X, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -610,6 +767,7 @@ def tune_classifier(X, y, rounds, categorical_features=None,
         val_rounds = unique[-min(TUNE_MAX_SPLITS, len(unique) - 1):]
     if len(val_rounds) == 0:
         return None
+    weights = None if sample_weight is None else np.asarray(sample_weight, dtype=float)
     fold_sets = []
     for r in val_rounds:
         train_mask = rounds < r
@@ -622,7 +780,9 @@ def tune_classifier(X, y, rounds, categorical_features=None,
         if all_nan.any():
             X_train = X_train.copy()
             X_train[:, all_nan] = 0.0
-        fold_sets.append((X_train, y[train_mask], X[rounds == r], y[rounds == r]))
+        fold_weights = None if weights is None else weights[train_mask]
+        fold_sets.append((X_train, y[train_mask], fold_weights,
+                          X[rounds == r], y[rounds == r]))
 
     keys = list(TUNED_SEARCH_SPACE)
     combos = list(product(*(TUNED_SEARCH_SPACE[key] for key in keys)))
@@ -635,7 +795,7 @@ def tune_classifier(X, y, rounds, categorical_features=None,
 
     def pooled_log_loss(combo):
         losses = []
-        for X_train, y_train, X_val, y_val in fold_sets:
+        for X_train, y_train, w_train, X_val, y_val in fold_sets:
             if np.unique(y_train).size < 2:
                 continue
             model = HistGradientBoostingClassifier(
@@ -643,7 +803,11 @@ def tune_classifier(X, y, rounds, categorical_features=None,
                 random_state=random_state,
                 **dict(zip(keys, combo)),
             )
-            proba = model.fit(X_train, y_train).predict_proba(X_val)[:, 1]
+            if w_train is None:
+                model.fit(X_train, y_train)
+            else:
+                model.fit(X_train, y_train, sample_weight=w_train)
+            proba = model.predict_proba(X_val)[:, 1]
             proba = np.clip(proba, 1e-6, 1 - 1e-6)
             losses.append(-(y_val * np.log(proba) + (1 - y_val) * np.log(1 - proba)))
         if not losses:
@@ -718,12 +882,13 @@ def apply_model_cache(args):
 
 
 def _model_cache_key(tag, X, target, rounds, profile, categorical, classifier,
-                     tune_max_splits=None, tune_max_train_rounds=None):
+                     tune_max_splits=None, tune_max_train_rounds=None,
+                     sample_weight=None):
     """sha256 over everything that determines the fitted model: the exact
     bytes of the arrays it is fit on, the tag naming the pipeline lane, the
     profile, the estimator kind, the categorical column indices, the
     hyperparameter sources, the optional per-call tuner window bounds and
-    the sklearn version."""
+    recency sample weights, and the sklearn version."""
     h = hashlib.sha256()
     h.update(f"sklearn={sklearn.__version__}".encode())
     h.update(f"|tag={tag}|profile={profile}|classifier={classifier}".encode())
@@ -738,6 +903,9 @@ def _model_cache_key(tag, X, target, rounds, profile, categorical, classifier,
         h.update(f"|tune_max_splits={tune_max_splits}".encode())
     if tune_max_train_rounds is not None:
         h.update(f"|tune_max_train_rounds={tune_max_train_rounds}".encode())
+    if sample_weight is not None:
+        h.update(b"|sample_weight=")
+        h.update(np.ascontiguousarray(np.asarray(sample_weight, dtype=float)).tobytes())
     for array in (X, target, rounds):
         h.update(b"|")
         h.update(np.ascontiguousarray(np.asarray(array)).tobytes())
@@ -794,7 +962,8 @@ def _prune_model_cache():
 
 def train_or_load(tag, X, target, rounds, *, profile="fast",
                   categorical_features=None, classifier=False,
-                  tune_max_splits=None, tune_max_train_rounds=None):
+                  tune_max_splits=None, tune_max_train_rounds=None,
+                  sample_weight=None):
     """Fit one model — or reuse the identical model fitted by a previous
     run. The single choke point every pipeline fit goes through: the only
     place models are tuned, created and fitted. Returns
@@ -805,8 +974,9 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
     cycle and returns exactly the model a fresh fit would have produced
     (the pipelines are seeded and deterministic); the optimized profile
     benefits most, because its hyperparameter search is part of what gets
-    skipped. Any change to the data, the features, the profile or the model
-    constants produces a new key and retrains (see _model_cache_key).
+    skipped. Any change to the data, the features, the profile, the model
+    constants or the sample weights produces a new key and retrains (see
+    _model_cache_key).
 
     tag        names the model for the cache and the -v log, e.g.
                "race:gain", "grid:direct", "championship:drivers:remaining"
@@ -824,12 +994,15 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
     tune_max_train_rounds  optional per-call bound on each fold's training
                set (most-recent rounds before its validation round); part
                of the cache key when set
+    sample_weight  optional per-row fit weights (the pipelines pass the
+               recency_sample_weights decay); part of the key when set, and
+               handed to the tuner so its folds train like the final fit
     """
     if profile not in MODEL_PROFILES:
         raise ValueError(f"unknown model profile: {profile!r}")
     categorical = list(categorical_features) if categorical_features else []
     key = _model_cache_key(tag, X, target, rounds, profile, categorical, classifier,
-                           tune_max_splits, tune_max_train_rounds)
+                           tune_max_splits, tune_max_train_rounds, sample_weight)
     entry = _load_cached_model(key)
     if entry is not None:
         vprint(2, f"  model cache: reusing fitted {tag} model")
@@ -839,10 +1012,14 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
         tuner = tune_classifier if classifier else tune_hyperparameters
         tuned = tuner(X, target, rounds, categorical_features=categorical or None,
                       max_splits=tune_max_splits,
-                      max_train_rounds=tune_max_train_rounds)
+                      max_train_rounds=tune_max_train_rounds,
+                      sample_weight=sample_weight)
     model = (make_classifier(categorical, profile, tuned) if classifier
              else make_model(categorical, profile, tuned))
-    model.fit(X, target)
+    if sample_weight is None:
+        model.fit(X, target)
+    else:
+        model.fit(X, target, sample_weight=np.asarray(sample_weight, dtype=float))
     _store_cached_model(key, {"model": model, "tuned": tuned})
     return model, tuned
 

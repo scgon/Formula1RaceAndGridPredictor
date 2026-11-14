@@ -5,6 +5,16 @@ and "prequali" predicts before qualifying — no grid exists yet, so the gain
 model has nothing to anchor to and the direct model predicts alone from
 practice, sprint and season-form features. Shared machinery lives in
 f1_common.py.
+
+Driver history is keyed on the driver code, not the car number, so a
+mid-season substitution starts fresh instead of inheriting the seat's
+previous occupant's form; a `rounds_before` experience feature marks
+rookies and late joiners, and the rolling teammate head-to-head deltas
+(h2h_race_season / h2h_quali_season) carry the within-season margin
+against whoever shared the garage that round. A circuit-type categorical
+(street / power / technical / balanced) lets the models weigh pace signals
+per track character, and the training fits weight recent rounds higher
+(recency_sample_weights) instead of counting every round equally.
 """
 
 import argparse
@@ -41,6 +51,10 @@ FEATURES = [
     "team_form_season",
     "driver_points_before",
     "team_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -267,7 +281,10 @@ def build_features(data):
     df["team_race_mean"] = df.groupby(["round", "team"], sort=False)["finish"].transform("mean")
     df["team_race_points"] = df.groupby(["round", "team"], sort=False)["points"].transform("sum")
     df["team_quali_delta"] = df.groupby(["round", "team"], sort=False)["quali_delta"].transform("mean")
-    by_driver = df.groupby("driver_number", sort=False)
+    # driver history is keyed on the three-letter code, not the car number:
+    # a mid-season substitution must start with its own (empty) history, not
+    # inherit the seat's previous occupant's form
+    by_driver = df.groupby("driver", sort=False)
     df["driver_last_finish"] = by_driver["finish"].transform(lambda s: s.shift(1))
     df["driver_form_3"] = by_driver["finish"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
     df["driver_form_season"] = by_driver["finish"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
@@ -275,6 +292,21 @@ def build_features(data):
     df["team_form_3"] = by_driver["team_race_mean"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
     df["team_form_season"] = by_driver["team_race_mean"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
     df["team_points_before"] = by_driver["team_race_points"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
+    # rolling teammate head-to-head: the margin against whoever shared the
+    # garage that round (positive = ahead), averaged over the rounds before
+    # this one. NaN until both members of a pairing have a comparable
+    # result, so a rookie's first rounds carry no h2h signal.
+    df["h2h_race_round"] = common.teammate_value(df, "finish") - df["finish"]
+    df["h2h_quali_round"] = common.teammate_value(df, "quali_delta") - df["quali_delta"]
+    df["h2h_race_season"] = by_driver["h2h_race_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    df["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # rookie / driver-change handling: rounds completed before this one
+    # (0 for a debutant), so the model can treat inexperience explicitly
+    # instead of only seeing all-NaN form
+    df["rounds_before"] = by_driver.cumcount().astype(float)
+    df["circuit_type_id"] = df["event"].map(common.circuit_type_id)
     return df
 
 
@@ -294,9 +326,10 @@ def train_model(features, target_round, mode="gain", profile="fast"):
     With profile="optimized" the hyperparameters come from a CV-MAE search
     over the training set (None when nothing clearly beat the fast defaults,
     in which case the model falls back to the fast profile's fixed values).
-    Every fit goes through f1_common.train_or_load, which reuses an
-    identical previously fitted model (f1_common's fitted-model cache)
-    instead of retraining.
+    Training rows are weighted by recency (recent rounds count more); every
+    fit goes through f1_common.train_or_load, which reuses an identical
+    previously fitted model (f1_common's fitted-model cache) instead of
+    retraining.
     """
     train = features[
         (features["round"] < target_round)
@@ -311,10 +344,12 @@ def train_model(features, target_round, mode="gain", profile="fast"):
         target = train["finish"].to_numpy(dtype=float)
     used = usable_features(train)
     X = train[used].to_numpy(dtype=float)
-    categorical = [used.index("team_id")] if "team_id" in used else None
+    categorical = [used.index(name) for name in ("team_id", "circuit_type_id")
+                   if name in used] or None
     model, tuned = common.train_or_load(
         f"race:{mode}", X, target, train["round"].to_numpy(),
-        profile=profile, categorical_features=categorical)
+        profile=profile, categorical_features=categorical,
+        sample_weight=common.recency_sample_weights(train["round"].to_numpy()))
     return model, train, used, tuned
 
 

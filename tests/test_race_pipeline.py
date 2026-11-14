@@ -19,6 +19,7 @@ def _raw_season(rounds=2, drivers=("A", "B", "C", "D")):
         for i, driver in enumerate(drivers):
             rows.append({
                 "round": rnd,
+                "event": f"Round {rnd}",
                 "driver_number": str(i + 1),
                 "driver": driver,
                 "team": ["Team A", "Team B"][i % 2],
@@ -83,6 +84,81 @@ def test_build_features_shifts_history_by_one_round():
 
     # team identity is factorized consistently across the whole season
     assert features.groupby("team")["team_id"].nunique().eq(1).all()
+
+
+def test_build_features_tracks_experience_and_head_to_head():
+    """Rookie handling and teammate head-to-head: a debutant carries zero
+    prior rounds and no h2h signal, and both grow with completed rounds;
+    the h2h margin is the season-so-far average against whoever shared the
+    garage that round, shifted so the round never sees itself."""
+    rows = []
+    for rnd in (1, 2, 3):
+        # Team X pairs VET (finishes P1) with ROO (finishes P2)
+        rows.append({"round": rnd, "event": f"Round {rnd}", "driver_number": "1",
+                     "driver": "VET", "team": "Team X", "finish": 1.0,
+                     "points": 25.0, "quali_delta": 0.0, "status": "Finished"})
+        rows.append({"round": rnd, "event": f"Round {rnd}", "driver_number": "2",
+                     "driver": "ROO", "team": "Team X", "finish": 2.0,
+                     "points": 18.0, "quali_delta": 0.5, "status": "Finished"})
+    features = predict_race.build_features(pd.DataFrame(rows))
+    by_driver = features.set_index(["round", "driver"])
+
+    # experience: rounds completed before this one
+    for rnd, expected in ((1, 0.0), (2, 1.0), (3, 2.0)):
+        assert by_driver.loc[(rnd, "ROO"), "rounds_before"] == expected
+
+    # h2h round-1 is NaN (no completed round to compare yet); round 2's
+    # margin is round 1's mate-finish - finish = 1.0 - 2.0 = -1.0
+    assert np.isnan(by_driver.loc[(1, "ROO"), "h2h_race_season"])
+    assert by_driver.loc[(2, "ROO"), "h2h_race_season"] == pytest.approx(-1.0)
+    # and the round's own result never informs its own h2h
+    assert by_driver.loc[(3, "ROO"), "h2h_race_season"] == pytest.approx(-1.0)
+    # the faster driver carries the positive margin
+    assert by_driver.loc[(2, "VET"), "h2h_race_season"] == pytest.approx(1.0)
+    # quali h2h: mate quali_delta 0.0 - own 0.5 = -0.5 for the slower
+    # qualifier in round 2
+    assert by_driver.loc[(2, "ROO"), "h2h_quali_season"] == pytest.approx(-0.5)
+
+    # a solo entry (no teammate in the round) has no h2h at all
+    solo = pd.DataFrame([
+        {"round": 1, "event": "Round 1", "driver_number": "1", "driver": "VET",
+         "team": "Team X", "finish": 1.0, "points": 25.0, "quali_delta": 0.0,
+         "status": "Finished"},
+    ])
+    assert predict_race.build_features(solo)["h2h_race_season"].isna().all()
+
+
+def test_build_features_handles_mid_season_driver_swaps():
+    """A car number driven by two drivers (a mid-season substitution) must
+    split its history at the swap: the newcomer starts with NaN form and
+    zero rounds instead of inheriting the seat's previous occupant."""
+    rows = [
+        {"round": 1, "event": "Round 1", "driver_number": "2", "driver": "OLD",
+         "team": "Team X", "grid": 5.0, "finish": 3.0, "points": 15.0,
+         "quali_delta": 0.2, "status": "Finished"},
+        {"round": 2, "event": "Round 2", "driver_number": "2", "driver": "NEW",
+         "team": "Team X", "grid": 5.0, "finish": 3.0, "points": 15.0,
+         "quali_delta": 0.2, "status": "Finished"},
+    ]
+    features = predict_race.build_features(pd.DataFrame(rows))
+    new = features[features["driver"] == "NEW"].iloc[0]
+    assert new["driver_last_finish"] != 3.0  # OLD's result, not NEW's
+    assert np.isnan(new["driver_last_finish"])
+    assert new["rounds_before"] == 0.0  # the newcomer's own history is empty
+
+
+def test_build_features_maps_circuit_types():
+    features = predict_race.build_features(pd.DataFrame([
+        {"round": 1, "event": "Monaco Grand Prix", "driver_number": "1", "driver": "A",
+         "team": "T", "finish": 1.0, "points": 25.0, "quali_delta": 0.0,
+         "status": "Finished"},
+        {"round": 2, "event": "A Never Heard Of Grand Prix", "driver_number": "1",
+         "driver": "A", "team": "T", "finish": 1.0, "points": 25.0,
+         "quali_delta": 0.0, "status": "Finished"},
+    ]))
+    by_round = features.set_index("round")
+    assert by_round.loc[1, "circuit_type_id"] == f1_common.CIRCUIT_TYPE_IDS["street"]
+    assert by_round.loc[2, "circuit_type_id"] == f1_common.CIRCUIT_TYPE_IDS["balanced"]
 
 
 def test_usable_features_drops_all_nan_columns():
@@ -162,6 +238,28 @@ def test_train_model_requires_training_data():
     features = _features_frame(rounds=4)
     with pytest.raises(ValueError):
         predict_race.train_model(features, target_round=1)
+
+
+def test_train_model_weights_recent_rounds_higher(monkeypatch, tmp_path):
+    """train_model passes the recency decay to the fitted-model cache: the
+    newest training round weighs 1.0 and the weights never decrease along
+    the (round-sorted) training frame."""
+    monkeypatch.setattr(f1_common, "MODEL_CACHE_DIR", tmp_path / "models")
+    features = _features_frame(rounds=4)
+    captured = {}
+    real = f1_common.train_or_load
+
+    def _spy(tag, X, target, rounds, **kwargs):
+        captured["weights"] = kwargs.get("sample_weight")
+        return real(tag, X, target, rounds, **kwargs)
+
+    monkeypatch.setattr(f1_common, "train_or_load", _spy)
+    predict_race.train_model(features, target_round=4, mode="gain")
+    weights = captured["weights"]
+    assert weights is not None
+    assert weights.max() == pytest.approx(1.0)   # the newest round
+    assert np.all(np.diff(weights) >= -1e-12)    # non-decreasing with recency
+    assert len(weights) == len(features[features["round"] < 4])
 
 
 def test_stale_rounds_flags_only_fully_gridless_rounds():

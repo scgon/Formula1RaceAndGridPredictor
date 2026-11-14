@@ -235,6 +235,61 @@ def test_constructors_championship_end_to_end():
     assert set(pred["remaining"]["team"]) == {"Team A", "Team B"}
 
 
+def test_driver_snapshots_carry_h2h_circuit_and_mid_season_swap_handling():
+    """Snapshot h2h is inclusive of the round itself (like every snapshot
+    feature) and keyed on the driver code, so a mid-season substitution
+    starts its own history instead of inheriting the seat's."""
+    features = pc.build_features(_seasons((2024, 3, (), True)), "drivers")
+    by_rd = features.set_index(["round", "driver"])
+    # round 1: A finished P2, his Team A teammate C P4 -> the round-1
+    # snapshot's own h2h already carries the +2 margin (inclusive of the
+    # round itself, unlike the round pipelines' shift(1) features)
+    assert by_rd.loc[(1, "A"), "h2h_race_season"] == pytest.approx(2.0)
+    assert by_rd.loc[(1, "C"), "h2h_race_season"] == pytest.approx(-2.0)
+    # quali h2h: B's quali delta (0.1) beats his teammate D's (0.3)
+    assert by_rd.loc[(2, "B"), "h2h_quali_season"] > 0
+    # the circuit type rides on every snapshot from the event name
+    assert (features["circuit_type_id"] ==
+            pc.common.CIRCUIT_TYPE_IDS["balanced"]).all()
+
+    # a substitution: car #3 is D in round 1 and E from round 2 on — E's
+    # first snapshot has its own (empty) history, not D's
+    raw = _raw_season(rounds=2)
+    swap = raw[raw["driver_number"] == "3"].copy()
+    swap.loc[swap["round"] == 2, "driver"] = "E"
+    raw = pd.concat([raw[raw["driver_number"] != "3"], swap], ignore_index=True)
+    swapped = pc.build_snapshots(raw, 2024, 2, "drivers")
+    e_r2 = swapped[(swapped["round"] == 2) & (swapped["driver"] == "E")].iloc[0]
+    assert e_r2["rounds_done"] == 1  # one round of its own, not D's two
+
+
+def test_train_model_weights_recent_seasons_higher(monkeypatch, tmp_path):
+    """Championship fits recency-weight their cross-season training pool:
+    the newest complete season weighs 1.0 and earlier seasons decay."""
+    monkeypatch.setattr(pc.common, "MODEL_CACHE_DIR", tmp_path / "models")
+    features = pc.build_features(
+        _seasons((2022, 3, (), True), (2023, 3, (), True), (2024, 3, (), True)),
+        "drivers")
+    captured = {}
+    real = pc.common.train_or_load
+
+    def _spy(tag, X, target, rounds, **kwargs):
+        captured["weights"] = kwargs.get("sample_weight")
+        return real(tag, X, target, rounds, **kwargs)
+
+    monkeypatch.setattr(pc.common, "train_or_load", _spy)
+    pc.train_model(features, 2024, 2, "remaining")
+    weights = captured["weights"]
+    train_years = features.loc[(features["year"] < 2024)
+                               & (features["round"] <= 2), "year"]
+    assert weights is not None and len(weights) == len(train_years)
+    # every row of the newest training season outweighs every row of the oldest
+    newest = weights[(train_years == 2023).to_numpy()]
+    oldest = weights[(train_years == 2022).to_numpy()]
+    assert newest.min() > oldest.max()
+    assert newest.max() == pytest.approx(1.0)
+
+
 def test_resolve_target_gate_and_modes(monkeypatch):
     data6 = _raw_season(rounds=6)
     data8 = _raw_season(rounds=8)

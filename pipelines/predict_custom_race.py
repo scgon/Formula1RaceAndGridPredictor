@@ -30,7 +30,6 @@ Nothing is downloaded: the pipeline works on the bundled season CSVs.
 """
 
 import argparse
-import unicodedata
 
 import numpy as np
 import pandas as pd
@@ -59,26 +58,20 @@ FEATURES = [
     "team_form_season",
     "driver_points_before",
     "team_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
     "circuit_form",
     "circuit_team_form",
+    "circuit_type_id",
     "team_id",
 ]
 
-# The season CSVs spell the same circuit differently across eras ("Mexican
-# Grand Prix" until 2020, "Mexico City Grand Prix" from 2021; "Brazilian
-# Grand Prix" before the 2021 rename; the 2020 Bahrain race was billed as
-# Sakhir, the 2020 British race as the 70th Anniversary race, the Styrian
-# and Tuscan races as their own). The circuit features are keyed on the
-# normalized name with those aliases folded in, so a driver's history at a
-# circuit is not split across the eras it was renamed in.
-EVENT_ALIASES = {
-    "brazilian": "sao paulo",
-    "mexican": "mexico city",
-    "sakhir": "bahrain",
-    "70th anniversary": "british",
-    "styrian": "austrian",
-    "tuscan": "italian",
-}
+# The event normalization (and its era aliases) lives in f1_common, where
+# every event-keyed feature shares it; the aliases keep the old module
+# surface.
+EVENT_ALIASES = common.EVENT_ALIASES
+normalise_event = common.normalise_event
 
 
 # ---------------------------------------------------------------------------
@@ -124,11 +117,7 @@ def load_data(up_to_year=None):
 
 def normalise_event(value):
     """Circuit key: lower case, accent-free, without the 'grand prix' tail."""
-    text = unicodedata.normalize("NFKD", str(value))
-    text = text.encode("ascii", "ignore").decode()
-    text = text.lower().replace("grand prix", " ")
-    text = " ".join(text.split())
-    return EVENT_ALIASES.get(text, text)
+    return common.normalise_event(value)
 
 
 def round_key(season, round_number):
@@ -144,10 +133,10 @@ def build_features(data):
     """Feature frame for every race row.
 
     The features are exactly what a race prediction can know before the race
-    starts: the grid, the driver's and the team's form, the points so far and
-    the circuit history. Nothing that only exists after the race (the result
-    itself, lap times) is used, so the same frame serves the backtest and the
-    custom race.
+    starts: the grid, the driver's and the team's form, the points so far,
+    the teammate head-to-head and the circuit history. Nothing that only
+    exists after the race (the result itself, lap times) is used, so the
+    same frame serves the backtest and the custom race.
     """
     df = data.copy()
     df["driver_number"] = df["driver_number"].astype(str)
@@ -160,7 +149,8 @@ def build_features(data):
     # Driver identity: the three-letter code, scoped to its season. The code
     # alone is not an identity across seasons (SAI was Sainz, then
     # Sargeant) and a car number is not either (#3 was Ricciardo before
-    # Verstappen) — inside one season the code identifies the driver.
+    # Verstappen) — inside one season the code identifies the driver, so a
+    # mid-season substitution starts with its own (empty) history.
     df["driver_key"] = df["season"].astype(str) + "|" + df["driver"].astype(str)
     by_driver = df.groupby("driver_key", sort=False)
     df["driver_last_finish"] = by_driver["finish"].transform(lambda s: s.shift(1))
@@ -170,6 +160,20 @@ def build_features(data):
     df["team_form_3"] = by_driver["team_race_mean"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
     df["team_form_season"] = by_driver["team_race_mean"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
     df["team_points_before"] = by_driver["team_race_points"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
+    # Rolling teammate head-to-head: the margin against whoever shared the
+    # garage that round (positive = ahead), averaged over the driver's
+    # rounds before this one (within his season — the driver_key groups
+    # never cross a season boundary).
+    mate_finish = common.teammate_value(df, "finish", keys=("season", "round"))
+    df["h2h_race_round"] = mate_finish - df["finish"]
+    mate_quali = common.teammate_value(df, "quali_delta", keys=("season", "round"))
+    df["h2h_quali_round"] = mate_quali - df["quali_delta"]
+    df["h2h_race_season"] = by_driver["h2h_race_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    df["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # Rookie / driver-change handling: rounds completed before this one
+    df["rounds_before"] = by_driver.cumcount().astype(float)
     # Circuit form is the one feature that looks across seasons: how the
     # driver (and his team) finished at this circuit before. It is keyed on
     # the three-letter code, the same convention the championship pipeline
@@ -178,6 +182,9 @@ def build_features(data):
     df["circuit_form"] = circuit_driver.transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
     circuit_team = df.groupby(["team", "event_key"], sort=False)["finish"]
     df["circuit_team_form"] = circuit_team.transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # Track character (street / power / technical / balanced) as a fixed
+    # categorical, so pace signals can be weighed per circuit type
+    df["circuit_type_id"] = df["event"].map(common.circuit_type_id)
     df["round_key"] = df["season"].astype(int) * 1000 + df["round"].astype(int)
     return df
 
@@ -199,7 +206,9 @@ def train_model(features, season, target_round, mode="gain", profile="fast"):
 
     "Before" means every earlier bundled season plus the reference season's
     earlier rounds — the same rule the rolling backtest uses, so the custom
-    race is scored out of sample exactly like a real round.
+    race is scored out of sample exactly like a real round. Training rows
+    are weighted by recency across the whole pool (recent rounds count
+    more).
 
     Returns (model, train frame, used feature list, tuned hyperparameters).
     Every fit goes through f1_common.train_or_load, which reuses an identical
@@ -217,11 +226,14 @@ def train_model(features, season, target_round, mode="gain", profile="fast"):
         target = train["finish"].to_numpy(dtype=float)
     used = usable_features(train)
     X = train[used].to_numpy(dtype=float)
-    categorical = [used.index("team_id")] if "team_id" in used else None
+    categorical = [used.index(name) for name in ("team_id", "circuit_type_id")
+                   if name in used] or None
     model, tuned = common.train_or_load(
         f"custom-race:{mode}", X, target, train["round_key"].to_numpy(),
         profile=profile, categorical_features=categorical,
-        tune_max_splits=TUNE_MAX_SPLITS, tune_max_train_rounds=TUNE_MAX_TRAIN_ROUNDS)
+        tune_max_splits=TUNE_MAX_SPLITS, tune_max_train_rounds=TUNE_MAX_TRAIN_ROUNDS,
+        sample_weight=common.recency_sample_weights(
+            train["round_key"].to_numpy(), common.RECENCY_HALF_LIFE_POOL_ROUNDS))
     return model, train, used, tuned
 
 

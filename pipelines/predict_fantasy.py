@@ -18,6 +18,13 @@ names (canonical_team) so mid-season renames do not split a team's history.
 With both lanes requested the recommendation and backtest come from the
 direct lane (see final_predictions).
 
+Driver history is keyed on the driver code (a mid-season substitution
+starts fresh), with a `rounds_before` experience feature for rookies, the
+rolling teammate head-to-head margins (h2h_race_season / h2h_quali_season),
+a circuit-type categorical (street / power / technical / balanced) and
+recency-weighted fits across the whole training pool (recent rounds count
+more).
+
 Shared machinery lives in f1_common.py.
 """
 
@@ -73,6 +80,10 @@ FEATURES = [
     "team_fantasy_form_season",
     "driver_points_before",
     "team_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -655,8 +666,11 @@ def build_features(data: pd.DataFrame, year: Optional[int] = None) -> pd.DataFra
     df["team_quali_delta"] = df.groupby(["round", "team"], sort=False)["quali_delta"].transform("mean")
     df["team_id"] = pd.factorize(df["team"])[0]
 
-    # Driver rolling features (shifted by 1 round)
-    by_driver = df.groupby("driver_number", sort=False)
+    # Driver rolling features (shifted by 1 round). Driver history is keyed
+    # on the three-letter code, not the car number: a mid-season substitution
+    # must start with its own (empty) history, not inherit the seat's
+    # previous occupant's form.
+    by_driver = df.groupby("driver", sort=False)
     df["driver_fantasy_last"] = by_driver["fantasy_points"].transform(lambda s: s.shift(1))
     df["driver_fantasy_form_3"] = by_driver["fantasy_points"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
     df["driver_fantasy_form_season"] = by_driver["fantasy_points"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
@@ -704,6 +718,21 @@ def build_features(data: pd.DataFrame, year: Optional[int] = None) -> pd.DataFra
     for col in ("team_fantasy_form_3", "team_fantasy_form_season",
                 "team_bonus_form", "team_points_before"):
         df[col] = team_history[col].reindex(keys).to_numpy()
+
+    # rolling teammate head-to-head: the margin against whoever shared the
+    # garage that round (positive = ahead), averaged over the rounds before
+    # this one (NaN until both members of a pairing have a comparable result)
+    df["h2h_race_round"] = common.teammate_value(df, "finish") - df["finish"]
+    df["h2h_quali_round"] = common.teammate_value(df, "quali_delta") - df["quali_delta"]
+    df["h2h_race_season"] = by_driver["h2h_race_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    df["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # rookie / driver-change handling: rounds completed before this one
+    df["rounds_before"] = by_driver.cumcount().astype(float)
+    # track character (street / power / technical / balanced) as a fixed
+    # categorical
+    df["circuit_type_id"] = df["event"].map(common.circuit_type_id)
 
     return df
 
@@ -807,7 +836,9 @@ def train_model(features: pd.DataFrame, target_round: int, mode: str = "delta",
     Training rows come from the current season plus the bundled earlier
     seasons (history_pool) — the models learn the general grid/form ->
     fantasy-points mapping from completed seasons instead of only a handful
-    of in-season rounds.
+    of in-season rounds. The pooled rows are weighted by recency (recent
+    rounds count more, older seasons decay over
+    RECENCY_HALF_LIFE_POOL_ROUNDS distinct rounds).
 
     Returns (model, train_frame, used_features, tuned_hyperparameters).
     All fits go through f1_common.train_or_load.
@@ -833,13 +864,16 @@ def train_model(features: pd.DataFrame, target_round: int, mode: str = "delta",
 
     used = usable_features(train)
     X = train[used].to_numpy(dtype=float)
-    categorical = [used.index("team_id")] if "team_id" in used else None
+    categorical = [used.index(name) for name in ("team_id", "circuit_type_id")
+                   if name in used] or None
 
     model, tuned = common.train_or_load(
         f"fantasy:{mode}", X, target, _round_key(train),
         profile=profile, categorical_features=categorical,
         tune_max_splits=FANTASY_TUNE_MAX_SPLITS,
         tune_max_train_rounds=FANTASY_TUNE_MAX_TRAIN_ROUNDS,
+        sample_weight=common.recency_sample_weights(
+            _round_key(train), common.RECENCY_HALF_LIFE_POOL_ROUNDS),
     )
     return model, train, used, tuned
 
