@@ -51,11 +51,12 @@ TEAM_COLORS_CSV = DATA_DIR / "team_colors.csv"
 # ---------------------------------------------------------------------------
 
 # The season CSVs carry whichever entry-list name a round used, and a team
-# that renamed mid-season (three constructors changed name at round 16 of
-# 2026) would otherwise split its team-round history, its team_id category
-# and its constructor projections across two names. Feature aggregation
-# therefore runs on one canonical name per franchise (the current-era name);
-# the stored `team` column of the season CSVs is left untouched.
+# that renamed mid-season (four constructors changed name at round 16 of
+# 2026: Alpine, Racing Bulls, Cadillac, Red Bull Racing) would otherwise
+# split its team-round history, its team_id category and its constructor
+# projections across two names. Feature aggregation therefore runs on one
+# canonical name per franchise (the current-era name); the stored `team`
+# column of the season CSVs is left untouched.
 TEAM_CANONICAL_OF = {
     "Red Bull Racing": "Red Bull",
     "Renault": "Alpine",

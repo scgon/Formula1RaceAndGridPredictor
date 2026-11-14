@@ -3,7 +3,9 @@
 This pipeline is fundamentally different from the others: it predicts a hypothetical
 race from a user-supplied grid rather than a calendar round. Still, it follows
 the same web-app conventions: sidebar controls, button-gated execution, fitted-model
-cache reuse, and the standard render sections (table, diagram, backtest, importance).
+cache reuse. The render sections are its own though: a grid builder and a predicted
+finishing order with the podium — no backtest table, lane diagram or importance
+chart (the pipeline computes them; the page does not show them yet).
 """
 
 import sys

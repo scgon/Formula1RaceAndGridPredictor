@@ -1,8 +1,11 @@
 """Streamlit glue for the F1 prediction web app.
 
-No pipeline logic lives here — this module only wires the five pipelines
+No pipeline logic lives here — this module only wires the six pipelines
 (predict_race / predict_grid / predict_championship / predict_extras /
-predict_fantasy, all built on f1_common) into Streamlit via the run helpers.
+predict_fantasy / predict_custom_race, all built on f1_common) into
+Streamlit via the run helpers. The custom-race pipeline has its own page
+(webapp/page_custom_race.py) and calls it directly; the "custom" kind here
+only maps it to the race CSV it reads.
 
 Execution is button-gated: changing a widget never starts the pipeline.
 Pressing **Run prediction** executes the whole pipeline once and stores a
