@@ -557,9 +557,11 @@ The project includes a `TODO.md` with the active backlog, including ideas such a
 - prediction uncertainty ranges (quantile models or conformal intervals)
 - conditioning the position models on the first-DNF classifier
 - cross-season training for the race and grid pipelines
-- better rookie / driver-change handling
-- circuit-type features, monotonic constraints and recency-weighted training
-- ensembling the gain/anchor and direct models instead of comparing them
+- rookie / driver-change handling (done: driver history keyed on three-letter code; rounds-before experience feature)
+- circuit-type features (done: 4-way venue clustering with fixed categorical encoding)
+- recency-weighted training (done: exponential decay sample_weight with per-pipeline half-lives)
+- monotonic constraints
+- ensembling the gain/anchor and direct models (done: blended lane — mean of both projections, re-ranked)
 - safety-car and red-flag conditions
 - tyre, telemetry, pit-stop and track-specific history features
 - backfilling the extras bundle so its backtest spans regulation eras
