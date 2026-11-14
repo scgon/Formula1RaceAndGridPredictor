@@ -11,7 +11,7 @@
 - [ ] **Circuit-type features** — cluster tracks (street / power / technical) and encode as a categorical, so pace signals are weighed per track character.
 - [ ] **Monotonic constraints** — `HistGradientBoosting` accepts `monotonic_cst`: a worse grid slot should never improve the predicted finish, worse quali form never help. Cheap to try against the current unconstrained fits.
 - [ ] **Recency-weighted training** — recent rounds carry more signal about current form; pass decaying `sample_weight` (by round distance) instead of letting every training round count equally.
-- [ ] **Ensemble gain/anchor + direct models** — blend the two models' predicted orders instead of only comparing them side by side (rank-average, or learn per-round blend weights from the backtest).
+- [x] **Ensemble gain/anchor + direct models** — done as the blended lane in every two-model pipeline (race, grid, custom race, championship, fantasy): the element-wise mean of both lanes' raw projections, re-ranked — no fit of its own, reported under the default `--models both` and selectable with `--models blend`. Still open: learning per-round blend weights from the backtest instead of the fixed 50/50 average.
 
 ## Data / features
 

@@ -14,8 +14,8 @@ def _features_frame(rounds=4, per_round=10, seed=5):
     rows = []
     for rnd in range(1, rounds + 1):
         for i in range(per_round):
-            row = {"round": rnd, "driver_number": str(i + 1), "driver": f"D{i}",
-                   "team": f"T{i % 3}"}
+            row = {"round": rnd, "event": f"Round {rnd}", "driver_number": str(i + 1),
+                   "driver": f"D{i}", "team": f"T{i % 3}"}
             for col in predict_grid.FEATURES:
                 row[col] = np.nan
             row.update({
@@ -108,3 +108,48 @@ def test_train_model_requires_training_data():
     features = _features_frame(rounds=4)
     with pytest.raises(ValueError):
         predict_grid.train_model(features, target_round=1)
+
+
+def test_blend_averages_both_lanes_projections():
+    """The blended lane is the element-wise mean of the anchor lane's
+    last-quali-anchored projected score and the direct lane's absolute one,
+    re-ranked into grid slots (and attached to the final bundle)."""
+    features = _features_frame(rounds=4)
+    bundle = predict_grid.final_predictions(features, 4, models="both")
+    anchor, direct, blend = bundle["anchor"], bundle["direct"], bundle["blend"]
+    assert set(blend["driver"]) == set(anchor["driver"])
+
+    expected_score = (anchor.set_index("driver")["pred_score"]
+                      + direct.set_index("driver")["pred_score"]) / 2
+    blended = blend.set_index("driver")
+    assert np.allclose(blended["pred_score"].sort_index(),
+                       expected_score.sort_index())
+    assert np.allclose(
+        blended.sort_values("pred_score")["pred_pos"], np.arange(1, len(blend) + 1))
+    assert "blend_pos" in anchor.columns
+    assert np.allclose(
+        anchor.set_index("driver")["blend_pos"].sort_index(),
+        blended["pred_pos"].sort_index())
+
+
+def test_backtest_records_carry_blend_fields():
+    features = _features_frame(rounds=4)
+    records = predict_grid.backtest_records(features, min_train_rounds=1, models="both")
+    assert records
+    for rec in records:
+        for field in ("blend_mae", "blend_podium", "blend_pole", "blend_corr",
+                      "blend_points", "blend_top1", "blend_train_rounds"):
+            assert field in rec
+        assert rec["blend_pole"] in (0, 1)
+        assert rec["blend_train_rounds"] <= min(rec["anchor_train_rounds"],
+                                                rec["direct_train_rounds"])
+
+    anchor_only = predict_grid.backtest_records(features, 1, models="anchor")
+    assert all("blend_mae" not in rec for rec in anchor_only)
+
+    blend_only = predict_grid.backtest_records(features, 1, models="blend")
+    assert blend_only
+    for rec in blend_only:
+        assert "blend_mae" in rec
+        assert "anchor_mae" not in rec and "direct_mae" not in rec
+        assert rec["persistence_mae"] >= 0  # the shared baseline stays

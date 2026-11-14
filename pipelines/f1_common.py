@@ -855,6 +855,18 @@ def rank_corr(a: ArrayLike, b: ArrayLike) -> float:
     return float(np.corrcoef(ra, rb)[0, 1])
 
 
+def blend_scores(primary: ArrayLike, secondary: ArrayLike) -> np.ndarray:
+    """Element-wise NaN-aware mean of two model lanes' raw projections — the
+    blended lane's score. The two lanes must already be aligned row for row
+    (pass aligned arrays, not differently-indexed Series). A missing value in
+    one lane (its anchor is unavailable for that row) leaves the other lane's
+    projection; both missing yields NaN, which the callers' rank/sort then
+    relegates deterministically."""
+    stacked = pd.DataFrame({"a": np.asarray(primary, dtype=float),
+                            "b": np.asarray(secondary, dtype=float)})
+    return stacked.mean(axis=1).to_numpy()
+
+
 def importance_scores(model: HistGradientBoostingRegressor, feature_names: Sequence[str],
                       X: ArrayLike, target: ArrayLike, n_repeats: int = 5) -> pd.DataFrame:
     """Permutation importance (MAE increase when shuffled) as a DataFrame,

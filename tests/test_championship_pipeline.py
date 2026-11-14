@@ -149,6 +149,53 @@ def test_baseline_projection_is_the_run_rate():
     assert sorted(base["pred_pos"]) == [1, 2, 3, 4]
 
 
+def test_blend_projection_averages_both_lanes():
+    """The blended projection is the element-wise mean of the remaining and
+    direct lanes' projected finals, re-ranked with the standings' tie-breaks
+    (and it can never project below the points already scored)."""
+    features = pc.build_features(
+        _seasons((2022, 3, (), True), (2023, 3, (), True), (2024, 3, (), True)),
+        "drivers")
+    remaining_model, _, remaining_used, _ = pc.train_model(features, 2024, 2, "remaining")
+    direct_model, _, direct_used, _ = pc.train_model(features, 2024, 2, "direct")
+    remaining = pc.predict_snapshot(remaining_model, features, 2024, 2,
+                                    "remaining", remaining_used)
+    direct = pc.predict_snapshot(direct_model, features, 2024, 2,
+                                 "direct", direct_used)
+    blend = pc.blend_projection(remaining, direct)
+    assert len(blend) == 4
+    expected = (remaining.set_index("driver")["pred_final"]
+                + direct.set_index("driver")["pred_final"]) / 2
+    assert np.allclose(blend.set_index("driver")["pred_final"].sort_index(),
+                       expected.sort_index())
+    assert (blend["pred_final"] >= blend["points_so_far"]).all()
+    assert sorted(blend["pred_pos"]) == [1, 2, 3, 4]
+
+
+def test_backtest_records_carry_blend_fields():
+    features = pc.build_features(
+        _seasons((2022, 3, (), True), (2023, 3, (), True), (2024, 3, (), True)),
+        "drivers")
+    records = pc.backtest_records(features, min_train_rounds=1, models="both")
+    assert records
+    for rec in records:
+        for field in ("blend_mae", "blend_champion", "blend_podium",
+                      "blend_corr", "blend_top1"):
+            assert field in rec
+        assert rec["blend_champion"] in (0, 1)
+        assert rec["blend_top1"] in set(features["driver"])
+
+    remaining_only = pc.backtest_records(features, 1, models="remaining")
+    assert all("blend_mae" not in rec for rec in remaining_only)
+
+    blend_only = pc.backtest_records(features, 1, models="blend")
+    assert blend_only
+    for rec in blend_only:
+        assert "blend_mae" in rec
+        assert "remaining_mae" not in rec and "direct_mae" not in rec
+        assert rec["baseline_mae"] >= 0  # the shared baseline stays
+
+
 def test_backtest_records_score_against_final_standings():
     features = pc.build_features(
         _seasons((2022, 3, (), True), (2023, 3, (), True), (2024, 3, (), True)),
@@ -210,9 +257,12 @@ def test_final_predictions_bundle_and_error():
         "drivers")
     pred = pc.final_predictions(features, 2024, 2)
     assert "remaining" in pred and "direct" in pred and "baseline" in pred
+    assert "blend" in pred
     assert pred["train_seasons"] == 2
     assert "direct_pos" in pred["remaining"].columns
     assert "direct_final" in pred["remaining"].columns
+    assert "blend_pos" in pred["remaining"].columns
+    assert "blend_final" in pred["remaining"].columns
     assert pc.importance_frame(pred, "remaining").columns.tolist() == [
         "feature", "importance", "std"]
     # forecasting the earliest bundled season has no training data

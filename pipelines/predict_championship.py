@@ -1,7 +1,10 @@
 """Final championship points prediction: remaining-points model (final −
 points so far) vs direct model (absolute final points), baselined against a
 naive run-rate projection (current points + season-average per round ×
-remaining rounds). Runs for the drivers' or the constructors' championship
+remaining rounds). Whenever both models train, their raw projections are also
+averaged into a third, blended projection (no fit of its own — the mean of
+the remaining lane's anchored total and the direct lane's absolute total,
+re-ranked). Runs for the drivers' or the constructors' championship
 (--championship), in two modes: "live" forecasts the final standings of an
 in-progress season as of its last completed round (or any earlier round via
 --predict-round), "post" reviews a completed season the same way.
@@ -511,6 +514,24 @@ def baseline_projection(features, target_year, snapshot_round, championship="dri
     return _rank_frame(rows, "pred_final", championship)
 
 
+def blend_projection(remaining, direct, championship="drivers"):
+    """The blended projection: the element-wise mean of the remaining lane's
+    anchored final total and the direct lane's absolute one (both clamped at
+    the current points by their own lanes, so the mean is too), re-ranked
+    with the standings' tie-break rules. Both frames rank the same snapshot
+    rows, so every entrant has both projections."""
+    spec = CHAMPIONSHIPS[championship]
+    entrant = spec["entrant"]
+    own = remaining["pred_final"].to_numpy(dtype=float)
+    other = remaining[entrant].map(direct.set_index(entrant)["pred_final"]).to_numpy(dtype=float)
+    rows = remaining.copy()
+    rows["blend_final"] = common.blend_scores(own, other)
+    blend = _rank_frame(rows, "blend_final", championship)
+    # the frame inherited the remaining lane's pred_final column — drop it
+    # before blend_final takes its place, or the column name would be doubled
+    return blend.drop(columns=["pred_final"]).rename(columns={"blend_final": "pred_final"})
+
+
 # --- backtest -------------------------------------------------------------------
 
 def backtest_records(features, min_train_rounds, profile="fast", models="both",
@@ -531,14 +552,17 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
     One record per (season, round): the final-points MAE, champion hit,
     top-3 overlap and rank correlation of the selected models and of the
     run-rate baseline, the top picks and the actual champion, and the
-    number of training seasons. Prints one live progress line per forecast
-    (streamed into the web app's log).
+    number of training seasons. models selects what is reported: "both"
+    (default), "remaining", "direct" or "blend" (the average of both lanes'
+    projections — both underlying models train either way); whenever both
+    lanes train the record also carries the blend's fields. Prints one live
+    progress line per forecast (streamed into the web app's log).
     """
     spec = CHAMPIONSHIPS[championship]
     entrant = spec["entrant"]
     records = []
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
-    model_names = [m for m in ("remaining", "direct") if models in ("both", m)]
+    model_names = [m for m in ("remaining", "direct") if models in ("both", m, "blend")]
     if first_season is not None:
         common.vprint(1, f"backtest scope: seasons from {first_season} onwards "
                          "(first backtest season setting)")
@@ -573,14 +597,26 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
                     fitted[mode] = (model, used)
             except ValueError:
                 continue
+            frames = {}
             for mode, (model, used) in fitted.items():
                 pred = predict_snapshot(model, features, year, rnd, mode, used, championship)
+                frames[mode] = pred
+                if models == "blend":
+                    continue  # the blend lane replaces the raw lanes in the report
                 top1 = str(pred.iloc[0][entrant])
                 rec[f"{mode}_mae"] = float((pred["pred_final"] - pred["final"]).abs().mean())
                 rec[f"{mode}_champion"] = int(top1 == actual_top1)
                 rec[f"{mode}_podium"] = len(set(pred.head(3)[entrant]) & actual_top3)
                 rec[f"{mode}_corr"] = common.rank_corr(pred["pred_pos"], -pred["final"])
                 rec[f"{mode}_top1"] = top1
+            if len(frames) == 2:
+                blend = blend_projection(frames["remaining"], frames["direct"], championship)
+                top1 = str(blend.iloc[0][entrant])
+                rec["blend_mae"] = float((blend["pred_final"] - blend["final"]).abs().mean())
+                rec["blend_champion"] = int(top1 == actual_top1)
+                rec["blend_podium"] = len(set(blend.head(3)[entrant]) & actual_top3)
+                rec["blend_corr"] = common.rank_corr(blend["pred_pos"], -blend["final"])
+                rec["blend_top1"] = top1
             base = baseline_projection(features, year, rnd, championship)
             base_top1 = str(base.iloc[0][entrant])
             rec["baseline_mae"] = float((base["pred_final"] - base["final"]).abs().mean())
@@ -590,9 +626,10 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
             rec["baseline_top1"] = base_top1
             rec["actual_top1"] = actual_top1
             records.append(rec)
-            detail = "/".join(f"{rec[f'{m}_mae']:.0f}" for m in model_names)
+            reported = ["blend"] if models == "blend" else model_names
+            detail = "/".join(f"{rec[f'{m}_mae']:.0f}" for m in reported)
             common.vprint(2, f"  {year} round {rnd:>2} result: MAE {detail}/base {rec['baseline_mae']:.0f} | "
-                          f"champion {'/'.join(rec[f'{m}_top1'] for m in model_names)}/"
+                          f"champion {'/'.join(rec[f'{m}_top1'] for m in reported)}/"
                           f"{base_top1} vs {actual_top1}")
     return records
 
@@ -614,7 +651,13 @@ def _rate(records, field, season=None):
 def backtest_report(records, models="both", championship="drivers"):
     show_remaining = models in ("both", "remaining")
     show_direct = models in ("both", "direct")
-    print(f"\n=== Rolling backtest: remaining-points model vs direct model vs run-rate baseline ===")
+    show_blend = models in ("both", "blend")
+    lanes = tuple(m for m, show in (("remaining", show_remaining), ("direct", show_direct),
+                                    ("blend", show_blend), ("baseline", True)) if show)
+    if show_blend and not show_remaining and not show_direct:
+        print(f"\n=== Rolling backtest: blended projection (mean of the remaining and direct lanes) vs run-rate baseline ===")
+    else:
+        print(f"\n=== Rolling backtest: remaining-points model vs direct model vs run-rate baseline ===")
     print("leave-one-season-out: every complete bundled season forecast after each round,")
     print("each forecast trained only on earlier complete seasons (the final round is skipped —")
     print("nothing is left to forecast as of the season's last round)")
@@ -624,22 +667,20 @@ def backtest_report(records, models="both", championship="drivers"):
     seasons = sorted({rec["season"] for rec in records})
     if common.VERBOSITY >= 1:
         print(f"\n{'season':>6} {'fcsts':>5}  {'first correct round':>19}  "
-              f"{'champion hit rate':>25}  {'final-points MAE':>25}")
+              f"{'champion hit rate':>26}  {'final-points MAE':>26}")
         for season in seasons:
             recs = [rec for rec in records if rec["season"] == season]
             firsts = "/".join(
-                (str(_first_correct(records, season, f"{m}_champion")) if show else "")
-                for m, show in (("remaining", show_remaining), ("direct", show_direct),
-                                ("baseline", True)))
+                (str(_first_correct(records, season, f"{m}_champion")) if m != "baseline" else
+                 str(_first_correct(records, season, "baseline_champion")))
+                for m in lanes)
             hits = "/".join(
-                (f"{100 * _rate(recs, f'{m}_champion'):.0f}%" if show else "")
-                for m, show in (("remaining", show_remaining), ("direct", show_direct),
-                                ("baseline", True)))
+                f"{100 * _rate(recs, 'baseline_champion' if m == 'baseline' else f'{m}_champion'):.0f}%"
+                for m in lanes)
             maes = "/".join(
-                (f"{_rate(recs, f'{m}_mae'):.1f}" if show else "")
-                for m, show in (("remaining", show_remaining), ("direct", show_direct),
-                                ("baseline", True)))
-            print(f"{season:>6} {len(recs):>5}  {firsts:>19}  {hits:>25}  {maes:>25}")
+                f"{_rate(recs, 'baseline_mae' if m == 'baseline' else f'{m}_mae'):.1f}"
+                for m in lanes)
+            print(f"{season:>6} {len(recs):>5}  {firsts:>19}  {hits:>26}  {maes:>26}")
     n = len(records)
     print(f"\nMean over {n} forecasts ({len(seasons)} seasons):")
     header = f"{'':>26}"
@@ -647,37 +688,47 @@ def backtest_report(records, models="both", championship="drivers"):
         header += f"{'remaining':>11}"
     if show_direct:
         header += f"{'direct':>9}"
+    if show_blend:
+        header += f"{'blend':>9}"
     header += f"{'baseline':>9}"
     print(header)
     line = f"{'champion hit rate':<26}"
-    for field in ("remaining_champion", "direct_champion", "baseline_champion"):
+    for field in ("remaining_champion", "direct_champion", "blend_champion", "baseline_champion"):
         if field.startswith("remaining") and not show_remaining:
             continue
         if field.startswith("direct") and not show_direct:
+            continue
+        if field.startswith("blend") and not show_blend:
             continue
         line += f"{100 * _rate(records, field):>10.0f}%"
     print(line)
     line = f"{'top-3 standings overlap':<26}"
-    for field in ("remaining_podium", "direct_podium", "baseline_podium"):
+    for field in ("remaining_podium", "direct_podium", "blend_podium", "baseline_podium"):
         if field.startswith("remaining") and not show_remaining:
             continue
         if field.startswith("direct") and not show_direct:
+            continue
+        if field.startswith("blend") and not show_blend:
             continue
         line += f"{_rate(records, field):>10.2f}"
     print(line)
     line = f"{'final-points MAE':<26}"
-    for field in ("remaining_mae", "direct_mae", "baseline_mae"):
+    for field in ("remaining_mae", "direct_mae", "blend_mae", "baseline_mae"):
         if field.startswith("remaining") and not show_remaining:
             continue
         if field.startswith("direct") and not show_direct:
+            continue
+        if field.startswith("blend") and not show_blend:
             continue
         line += f"{_rate(records, field):>10.2f}"
     print(line)
     line = f"{'rank correlation':<26}"
-    for field in ("remaining_corr", "direct_corr", "baseline_corr"):
+    for field in ("remaining_corr", "direct_corr", "blend_corr", "baseline_corr"):
         if field.startswith("remaining") and not show_remaining:
             continue
         if field.startswith("direct") and not show_direct:
+            continue
+        if field.startswith("blend") and not show_blend:
             continue
         rate = _rate(records, field)
         line += f"{rate:>10.2f}" if pd.notna(rate) else f"{'-':>10}"
@@ -695,18 +746,23 @@ def final_predictions(features, target_year, snapshot_round, profile="fast",
     models ("remaining" / "direct"), the run-rate baseline, the models
     themselves, the training frame, the feature lists actually used, the
     hyperparameters the profile picked and the number of training seasons;
-    with both models selected the remaining frame carries direct_pos and
-    direct_final columns for side-by-side display. When there is no
-    training data (forecasting the earliest bundled season) the bundle
-    carries an "error" message instead. Prints one live progress line per
-    trained model (streamed into the web app's log).
+    with both models selected the remaining frame carries direct_pos,
+    direct_final, blend_pos and blend_final columns for side-by-side
+    display, plus a "blend" entry — the blended projection's own frame (the
+    element-wise mean of both lanes' projected finals, re-ranked; see
+    blend_projection). models selects what is reported: "both" (default),
+    "remaining", "direct" or "blend" (which trains both underlying models
+    and reports their blend). When there is no training data (forecasting
+    the earliest bundled season) the bundle carries an "error" message
+    instead. Prints one live progress line per trained model (streamed into
+    the web app's log).
     """
     spec = CHAMPIONSHIPS[championship]
     entrant = spec["entrant"]
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     bundle = {"championship": championship}
     try:
-        if models in ("both", "remaining"):
+        if models in ("both", "remaining", "blend"):
             common.vprint(1, f"training final remaining-points model{tune_note}...")
             remaining_model, train, remaining_used, remaining_params = train_model(
                 features, target_year, snapshot_round, "remaining", profile, championship)
@@ -716,7 +772,7 @@ def final_predictions(features, target_year, snapshot_round, profile="fast",
             bundle.update({"remaining_model": remaining_model, "remaining": remaining,
                            "remaining_features": remaining_used,
                            "remaining_params": remaining_params, "train": train})
-        if models in ("both", "direct"):
+        if models in ("both", "direct", "blend"):
             common.vprint(1, f"training final direct model{tune_note}...")
             direct_model, direct_train, direct_used, direct_params = train_model(
                 features, target_year, snapshot_round, "direct", profile, championship)
@@ -730,6 +786,15 @@ def final_predictions(features, target_year, snapshot_round, profile="fast",
                 key = direct.set_index(entrant)
                 remaining["direct_pos"] = remaining[entrant].map(key["pred_pos"]).astype(int)
                 remaining["direct_final"] = remaining[entrant].map(key["pred_final"])
+        if "remaining" in bundle and "direct" in bundle and models in ("both", "blend"):
+            blend = blend_projection(bundle["remaining"], bundle["direct"], championship)
+            if models == "both":
+                key = blend.set_index(entrant)
+                bundle["remaining"]["blend_pos"] = (bundle["remaining"][entrant]
+                                                    .map(key["pred_pos"]).to_numpy())
+                bundle["remaining"]["blend_final"] = (bundle["remaining"][entrant]
+                                                      .map(key["pred_final"]).to_numpy())
+            bundle["blend"] = blend
     except ValueError as exc:
         return {"championship": championship, "error": str(exc)}
     bundle["baseline"] = baseline_projection(features, target_year,
@@ -771,20 +836,26 @@ def final_report(features, year, target, event_name, mode, profile="fast",
     if "error" in pred:
         print(f"\nNo model — {pred['error']}")
         return pred
-    with_remaining = "remaining" in pred
-    with_direct = "direct" in pred
-    main = pred["remaining"] if with_remaining else pred["direct"]
+    with_remaining = "remaining" in pred and models != "blend"
+    with_direct = "direct" in pred and models != "blend"
+    with_blend = "blend" in pred
+    blend_only = with_blend and models == "blend"
+    main = pred["blend"] if blend_only else (pred["remaining"] if with_remaining else pred["direct"])
     points_fmt = lambda v: f"{v:g}"
     baseline_finals = pred["baseline"].set_index(entrant)["pred_final"]
     # constructors: the entrant IS the team — a separate team column would repeat it
     name_cols = (f"{entrant:<4} {'team':<20} " if championship == "drivers"
                  else f"{entrant:<20} ")
-    header = f"{'rem':>4} "
+    header = f"{'rem':>4} " if with_remaining else f"{'blend':>6}  " if blend_only else f"{'direct':>6}  "
     if with_direct:
         header += f"{'direct':>6}  "
+    if with_remaining and with_direct and with_blend:
+        header += f"{'blend':>6}  "
     header += f"{name_cols}{'now':>5} "
     if with_remaining and with_direct:
         header += f"{'rem pts':>8} {'dir pts':>8} "
+        if with_blend:
+            header += f"{'blend pts':>9} "
     else:
         header += f"{'proj pts':>8} "
     header += f"{'base pts':>8}"
@@ -794,16 +865,25 @@ def final_report(features, year, target, event_name, mode, profile="fast",
             header += f" {'err rem':>7}"
         if with_direct:
             header += f" {'err dir':>7}"
+        if blend_only or (with_remaining and with_direct and with_blend):
+            header += f" {'err blend':>9}"
     print(header)
     for _, row in main.iterrows():
-        line = f"{'P' + str(row['pred_pos']):>4} "
+        if with_remaining:
+            line = f"{'P' + str(row['pred_pos']):>4} "
+        else:
+            line = f"{'P' + str(row['pred_pos']):>6}  "
         if with_direct:
             line += f"{'P' + str(row['direct_pos']):>6}  "
+        if with_remaining and with_direct and with_blend and "blend_pos" in row:
+            line += f"{'P' + str(row['blend_pos']):>6}  "
         line += (f"{row[entrant]:<4} {row['team']:<20} " if championship == "drivers"
                  else f"{row[entrant]:<20} ")
         line += f"{points_fmt(row['points_so_far']):>5} "
         if with_remaining and with_direct:
             line += f"{points_fmt(row['pred_final']):>8} {points_fmt(row['direct_final']):>8} "
+            if with_blend and "blend_final" in row:
+                line += f"{points_fmt(row['blend_final']):>9} "
         else:
             line += f"{points_fmt(row['pred_final']):>8} "
         line += f"{points_fmt(baseline_finals.get(row[entrant], float('nan'))):>8}"
@@ -814,6 +894,8 @@ def final_report(features, year, target, event_name, mode, profile="fast",
             if with_direct:
                 err = (row["direct_final"] if with_remaining else row["pred_final"]) - row["final"]
                 line += f" {err:>+7g}"
+            if blend_only:
+                line += f" {row['pred_final'] - row['final']:>+9g}"
         print(line)
     top = main.iloc[0]
     second = main.iloc[1] if len(main) > 1 else None
@@ -828,6 +910,10 @@ def final_report(features, year, target, event_name, mode, profile="fast",
                       else pred["direct"].iloc[0])
         print(f"Predicted champion — direct model:    {top_direct[entrant]} "
               f"({points_fmt(top_direct['direct_final'] if with_remaining else top_direct['pred_final'])} pts)")
+    if with_blend:
+        top_blend = pred["blend"].iloc[0]
+        print(f"Predicted champion — blend model:     {top_blend[entrant]} "
+              f"({points_fmt(top_blend['pred_final'])} pts)")
     print(f"Baseline projection champion:          {top_base[entrant]} "
           f"({points_fmt(top_base['pred_final'])} pts)")
     if mode == "post":
@@ -842,6 +928,9 @@ def final_report(features, year, target, event_name, mode, profile="fast",
             top_direct = (main.sort_values("direct_pos").iloc[0] if with_remaining
                           else pred["direct"].iloc[0])
             verdicts.append(f"direct model {'hit' if top_direct[entrant] == actual_champion[entrant] else 'miss'}")
+        if with_blend:
+            top_blend = pred["blend"].iloc[0]
+            verdicts.append(f"blend model {'hit' if top_blend[entrant] == actual_champion[entrant] else 'miss'}")
         verdicts.append(f"baseline {'hit' if top_base[entrant] == actual_champion[entrant] else 'miss'}")
         print(f"Actual champion:                       {actual_champion[entrant]} "
               f"({points_fmt(actual_champion['final'])} pts) — {'; '.join(verdicts)}")
@@ -908,9 +997,11 @@ def main():
                              "(default: current year, falls back to previous year)")
     parser.add_argument("--championship", choices=list(CHAMPIONSHIPS), default="drivers",
                         help="which championship to forecast: drivers (default) or constructors")
-    parser.add_argument("--models", choices=("both", "remaining", "direct"), default="both",
+    parser.add_argument("--models", choices=("both", "remaining", "direct", "blend"), default="both",
                         help="which models to train, backtest and forecast: both (default), "
-                             "only the remaining-points model, or only the direct model")
+                             "only the remaining-points model, only the direct model, or "
+                             "blend — the average of both lanes' projected final points, "
+                             "re-ranked (trains both underlying models)")
     parser.add_argument("--predict-round", "--snapshot-round", type=int, default=None,
                         dest="predict_round",
                         help="project the standings as of this completed round "
