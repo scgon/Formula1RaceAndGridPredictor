@@ -5,3 +5,6 @@ data/*
 !data/*.csv
 *.pyc
 .DS_Store
+
+# graphify's dated safety copies of the curated graph (created by `graphify update`)
+graphify-out/20??-??-??/
