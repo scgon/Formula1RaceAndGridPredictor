@@ -11,7 +11,7 @@
 - [x] **Circuit-type features** — done: a 4-way venue clustering (street / power / technical / balanced) in `f1_common.CIRCUIT_TYPES`, encoded as a FIXED categorical id (not factorized per frame, so cross-season train/predict frames agree) in every pipeline's feature list.
 - [ ] **Monotonic constraints** — `HistGradientBoosting` accepts `monotonic_cst`: a worse grid slot should never improve the predicted finish, worse quali form never help. Cheap to try against the current unconstrained fits.
 - [x] **Recency-weighted training** — done: every fit passes decaying `sample_weight` (f1_common.recency_sample_weights — the newest round weighs 1.0, each `half_life` distinct rounds of age halves it) through train_or_load, whose cache key covers the weights; the tuner's folds train with the same decay. Within-season pipelines use a 10-round half-life, the cross-season pools (fantasy, custom race, champion) 40, the championship 4 seasons.
-- [ ] **Ensemble gain/anchor + direct models** — blend the two models' predicted orders instead of only comparing them side by side (rank-average, or learn per-round blend weights from the backtest).
+- [x] **Ensemble gain/anchor + direct models** — done as the blended lane in every two-model pipeline (race, grid, custom race, championship, fantasy): the element-wise mean of both lanes' raw projections, re-ranked — no fit of its own, reported under the default `--models both` and selectable with `--models blend`. Still open: learning per-round blend weights from the backtest instead of the fixed 50/50 average.
 - [ ] **Safety-car / red-flag conditions** — per-round flag for SC/VSC/red-flag incidents (derivable from `status`); chaos races are where the models most likely mispredict.
 
 ## Data / features

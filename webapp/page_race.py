@@ -1,4 +1,5 @@
-"""Race prediction page: gain model vs direct model vs grid-order baseline."""
+"""Race prediction page: gain model vs direct model vs their blend, against the
+grid-order baseline."""
 
 import sys
 from pathlib import Path
@@ -25,7 +26,8 @@ NOTICE_KEY = f"{KIND}_reload_notice"
 
 st.title("Race Prediction")
 st.caption("Predicts the race finishing order. **Gain model**: positions gained vs grid. "
-           "**Direct model**: absolute finish. **Baseline**: grid order. "
+           "**Direct model**: absolute finish. **Blended model**: the average of both "
+           "models' projected finishes, re-ranked. **Baseline**: grid order. "
            "Everything below uses only information available before the race starts. "
            "Before qualifying runs there is no grid to anchor the gain model to, so the "
            "direct model predicts alone in that window.")
@@ -92,6 +94,7 @@ event_name = result["event"]
 features = result["features"]
 records = result["records"]
 gain = result["main"]
+blend = result.get("blend")
 imp_gain = result["imp_main"]
 imp_direct = result["imp_direct"]
 colors = wc.team_colors(used_year)
@@ -131,6 +134,7 @@ else:
     ordered = gain.sort_values("pred_pos")
 
 error_fmt = lambda v: "" if pd.isna(v) else f"{int(v):+d}"
+has_blend = mode != "prequali" and blend is not None
 if mode == "prequali":
     disp = pd.DataFrame({
         "Direct model": ordered["pred_pos"].astype(int),
@@ -151,6 +155,9 @@ else:
         "Direct model": "P{:.0f}",
         "Grid": "P{:.0f}",
     }
+    if has_blend:
+        disp.insert(2, "Blended model", ordered["blend_pos"].astype(int).to_numpy())
+        fmt["Blended model"] = "P{:.0f}"
 if mode == "post":
     disp["Actual"] = ordered["finish"].to_numpy()
     disp["Error (gain)"] = (ordered["pred_pos"] - ordered["finish"]).to_numpy()
@@ -158,19 +165,31 @@ if mode == "post":
     fmt["Actual"] = lambda v: "DNF" if pd.isna(v) else f"P{v:.0f}"
     fmt["Error (gain)"] = error_fmt
     fmt["Error (direct)"] = error_fmt
+    if has_blend:
+        disp["Error (blend)"] = (ordered["blend_pos"] - ordered["finish"]).to_numpy()
+        fmt["Error (blend)"] = error_fmt
 
 styled = disp.style.format(fmt, na_rep="")
-for col in ("Gain model", "Direct model", "Grid", "Actual"):
+for col in ("Gain model", "Blended model", "Direct model", "Grid", "Actual"):
     if col in disp.columns:
         styled = styled.map(wc.position_css, subset=[col])
 if mode == "post":
-    styled = styled.map(wc.zero_error_css, subset=["Error (gain)", "Error (direct)"])
+    error_cols = [c for c in ("Error (gain)", "Error (direct)", "Error (blend)") if c in disp.columns]
+    styled = styled.map(wc.zero_error_css, subset=error_cols)
 styled = wc.style_driver_team_columns(styled, ordered, colors)
 st.dataframe(styled, width="stretch", hide_index=True)
 
 if mode == "prequali":
     st.success(f"**Predicted podium (direct model):** "
                f"{wc.drivers_md(gain.head(3)['driver'], driver_team, colors)}")
+elif has_blend:
+    p1, p2, p3 = st.columns(3)
+    p1.success(f"**Predicted podium (gain):** "
+               f"{wc.drivers_md(gain.head(3)['driver'], driver_team, colors)}")
+    p2.success(f"**Predicted podium (direct):** "
+               f"{wc.drivers_md(gain.sort_values('direct_pos').head(3)['driver'], driver_team, colors)}")
+    p3.success(f"**Predicted podium (blend):** "
+               f"{wc.drivers_md(blend.head(3)['driver'], driver_team, colors)}")
 else:
     p1, p2 = st.columns(2)
     p1.success(f"**Predicted podium (gain):** "
@@ -193,11 +212,14 @@ if mode == "prequali":
                        else "There is no starting grid yet — qualifying has not happened."))
 else:
     lanes = [("gain model", gain, "pred_pos"), ("direct model", gain, "direct_pos")]
+    if has_blend:
+        lanes.insert(2, ("blended model", gain, "blend_pos"))
     lanes.append(("actual result" if mode == "post" else "starting grid",
                   gain, "finish" if mode == "post" else "grid"))
     lane_caption = ("Driver codes sit at each model's predicted finishing slot "
-                    "(bottom lane = gain model, middle = direct model, "
-                    "top lane = actual result or starting grid); "
+                    "(bottom lane = gain model, middle = direct model"
+                    + (", then the blended model, " if has_blend else ", ")
+                    + "top lane = actual result or starting grid); "
                     "dashed lines mark the podium and points cuts.")
 chart = wc.predicted_order_chart(
     lanes, {3.5: "podium cut", 10.5: "points cut"}, colors, "finishing position")
@@ -214,6 +236,7 @@ if not records:
 else:
     bt = pd.DataFrame(records)
     n = len(bt)
+    has_bt_blend = "blend_mae" in bt.columns
     m = {
         "gain_mae": bt["gain_mae"].mean(),
         "direct_mae": bt["direct_mae"].mean(),
@@ -225,38 +248,74 @@ else:
         "gain_corr": bt["gain_corr"].mean(),
         "direct_corr": bt["direct_corr"].mean(),
     }
+    if has_bt_blend:
+        m.update({
+            "blend_mae": bt["blend_mae"].mean(),
+            "blend_podium": 100 * bt["blend_podium"].sum() / (3 * n),
+            "blend_winner": 100 * bt["blend_winner"].mean(),
+            "blend_corr": bt["blend_corr"].mean(),
+        })
 
-    r1c1, r1c2, r1c3 = st.columns(3)
+    r1c1, r1c2, r1c3, r1c4 = st.columns(4)
     r1c1.metric("Position MAE — gain", f"{m['gain_mae']:.2f}",
                 delta=f"{m['gain_mae'] - m['grid_mae']:+.2f} vs grid baseline", delta_color="inverse")
     r1c2.metric("Position MAE — direct", f"{m['direct_mae']:.2f}",
                 delta=f"{m['direct_mae'] - m['grid_mae']:+.2f} vs grid baseline", delta_color="inverse")
-    r1c3.metric("Position MAE — grid baseline", f"{m['grid_mae']:.2f}")
+    if has_bt_blend:
+        r1c3.metric("Position MAE — blend", f"{m['blend_mae']:.2f}",
+                    delta=f"{m['blend_mae'] - m['grid_mae']:+.2f} vs grid baseline", delta_color="inverse")
+    r1c4.metric("Position MAE — grid baseline", f"{m['grid_mae']:.2f}")
 
-    r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+    r2c1, r2c2, r2c3 = st.columns(3)
     r2c1.metric("Podium hit — gain", f"{m['gain_podium']:.0f}%")
     r2c2.metric("Podium hit — direct", f"{m['direct_podium']:.0f}%")
-    r2c3.metric("Winner hit — gain", f"{m['gain_winner']:.0f}%")
-    r2c4.metric("Winner hit — direct", f"{m['direct_winner']:.0f}%")
+    r2c3.metric("Podium hit — blend" if has_bt_blend else "Podium hit — baseline order",
+                f"{m['blend_podium']:.0f}%" if has_bt_blend
+                else f"{100 * bt['grid_podium'].sum() / (3 * n):.0f}%")
 
-    st.caption(f"Rank correlation over {n} predicted rounds — gain: **{m['gain_corr']:.2f}**, "
-               f"direct: **{m['direct_corr']:.2f}**")
+    r3c1, r3c2, r3c3 = st.columns(3)
+    r3c1.metric("Winner hit — gain", f"{m['gain_winner']:.0f}%")
+    r3c2.metric("Winner hit — direct", f"{m['direct_winner']:.0f}%")
+    r3c3.metric("Winner hit — blend" if has_bt_blend else "Winner hit — baseline order",
+                f"{m['blend_winner']:.0f}%" if has_bt_blend
+                else f"{100 * bt['grid_winner'].mean():.0f}%")
 
-    wc.degenerate_backtest_note(bt, ["gain_train_rounds", "direct_train_rounds"],
-                                "the starting-grid order")
+    corr_caption = (f"Rank correlation over {n} predicted rounds — gain: **{m['gain_corr']:.2f}**, "
+                    f"direct: **{m['direct_corr']:.2f}**")
+    if has_bt_blend:
+        corr_caption += f", blend: **{m['blend_corr']:.2f}**"
+    st.caption(corr_caption)
+
+    train_cols = ["gain_train_rounds", "direct_train_rounds"]
+    if has_bt_blend:
+        train_cols.append("blend_train_rounds")
+    wc.degenerate_backtest_note(bt, train_cols, "the starting-grid order")
 
     st.markdown("**Prediction error by round**")
-    mae_df = bt.set_index("round")[["gain_mae", "direct_mae", "grid_mae"]].rename(columns={
-        "gain_mae": "Gain model", "direct_mae": "Direct model", "grid_mae": "Grid baseline"})
+    mae_cols = ["gain_mae", "direct_mae", "grid_mae"]
+    mae_names = {"gain_mae": "Gain model", "direct_mae": "Direct model",
+                 "grid_mae": "Grid baseline"}
+    if has_bt_blend:
+        mae_cols.insert(2, "blend_mae")
+        mae_names["blend_mae"] = "Blended model"
+    mae_df = bt.set_index("round")[mae_cols].rename(columns=mae_names)
     st.bar_chart(mae_df, x_label="Round", y_label="MAE (positions)", stack=False)
 
     with st.expander("Per-round backtest table"):
-        table = bt[["round", "event", "gain_mae", "direct_mae", "grid_mae",
-                    "gain_podium", "direct_podium", "gain_winner", "direct_winner"]].copy()
-        table.columns = ["Round", "Event", "Gain MAE", "Direct MAE", "Grid MAE",
-                         "Gain podium hits", "Direct podium hits", "Gain winner", "Direct winner"]
-        table["Gain winner"] = table["Gain winner"].map({1: "win", 0: "–"})
-        table["Direct winner"] = table["Direct winner"].map({1: "win", 0: "–"})
+        cols = ["round", "event", "gain_mae", "direct_mae", "grid_mae",
+                "gain_podium", "direct_podium", "gain_winner", "direct_winner"]
+        names = ["Round", "Event", "Gain MAE", "Direct MAE", "Grid MAE",
+                 "Gain podium hits", "Direct podium hits", "Gain winner", "Direct winner"]
+        if has_bt_blend:
+            cols[4:4] = ["blend_mae"]
+            names[4:4] = ["Blend MAE"]
+            cols += ["blend_podium", "blend_winner"]
+            names += ["Blend podium hits", "Blend winner"]
+        table = bt[cols].copy()
+        table.columns = names
+        for name in names:
+            if name.endswith("winner"):
+                table[name] = table[name].map({1: "win", 0: "–"})
         st.dataframe(table, width="stretch", hide_index=True)
 
     # --- podium points table ----------------------------------------------
@@ -264,31 +323,46 @@ else:
     st.caption("+15 for a correct winner/P2/P3 prediction, +5 when a driver is picked on the "
                "podium but in the wrong slot. Maximum 45 points per round.")
 
-    pts = bt[["round", "event", "gain_points", "direct_points"]].copy()
-    pts.columns = ["Round", "Event", "Gain model", "Direct model"]
+    pts_cols = ["round", "event", "gain_points", "direct_points"]
+    pts_names = ["Round", "Event", "Gain model", "Direct model"]
+    if has_bt_blend:
+        pts_cols.insert(3, "blend_points")
+        pts_names.insert(3, "Blended model")
+    pts = bt[pts_cols].copy()
+    pts.columns = pts_names
     pts["Round"] = pts["Round"].astype("Int64")
-    summary = pd.DataFrame([
+    summary_rows = [
         {"Round": pd.NA, "Event": "Season total",
          "Gain model": bt["gain_points"].sum(), "Direct model": bt["direct_points"].sum()},
         {"Round": pd.NA, "Event": "Average per round",
          "Gain model": bt["gain_points"].mean(), "Direct model": bt["direct_points"].mean()},
-    ])
+    ]
+    if has_bt_blend:
+        summary_rows[0]["Blended model"] = bt["blend_points"].sum()
+        summary_rows[1]["Blended model"] = bt["blend_points"].mean()
+    summary = pd.DataFrame(summary_rows)
     pts = pd.concat([pts, summary], ignore_index=True)
     points_fmt = lambda v: "" if pd.isna(v) else f"{v:g}"
     styled = (pts.style
-              .format({"Round": "{:.0f}", "Gain model": points_fmt, "Direct model": points_fmt}, na_rep="")
+              .format({"Round": "{:.0f}", "Gain model": points_fmt,
+                       "Direct model": points_fmt, "Blended model": points_fmt}, na_rep="")
               .apply(wc.bold_row_style, subset=pd.IndexSlice[len(pts) - 2:, :]))
     st.dataframe(styled, width="stretch", hide_index=True)
 
     # --- predicted winner table ---------------------------------------------
     st.subheader("Predicted winner by round")
-    drivers = bt[["round", "event", "gain_top1", "direct_top1", "actual_top1"]].copy()
-    drivers.columns = ["Round", "Event", "Predicted winner (gain)",
-                       "Predicted winner (direct)", "Actual winner"]
+    win_cols = ["round", "event", "gain_top1", "direct_top1", "actual_top1"]
+    win_names = ["Round", "Event", "Predicted winner (gain)",
+                 "Predicted winner (direct)", "Actual winner"]
+    if has_bt_blend:
+        win_cols.insert(3, "blend_top1")
+        win_names.insert(3, "Predicted winner (blend)")
+    drivers = bt[win_cols].copy()
+    drivers.columns = win_names
 
     css_frame = pd.DataFrame("", index=drivers.index, columns=drivers.columns)
     for i, row in drivers.iterrows():
-        for col in ("Predicted winner (gain)", "Predicted winner (direct)"):
+        for col in [c for c in drivers.columns if c.startswith("Predicted winner")]:
             hit = row[col] == row["Actual winner"]
             css_frame.at[i, col] = wc.team_css(driver_team.get(row[col], ""), colors, bold=hit)
         css_frame.at[i, "Actual winner"] = wc.team_css(driver_team.get(row["Actual winner"], ""), colors, bold=True)

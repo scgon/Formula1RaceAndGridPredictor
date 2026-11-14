@@ -243,6 +243,8 @@ if run:
                 # Format for display
                 pred = gain[["pred_pos", "driver", "team", "grid", "pred_finish"]].copy()
                 pred.columns = ["predicted_position", "driver", "team", "grid", "predicted_finish"]
+                if "blend_pos" in gain.columns:
+                    pred["blended_position"] = gain["blend_pos"].to_numpy()
                 # Convert prediction driver codes back to display names for 2026
                 if year == 2026:
                     pred["driver"] = pred["driver"].apply(lambda d: "CAM" if d == "OCO" else d)
@@ -263,16 +265,30 @@ if result is None:
 
 pred = result["prediction"]
 colors = wc.team_colors(year)
+has_blend = "blended_position" in pred.columns
 display = pred[["predicted_position", "driver", "team", "grid", "predicted_finish"]].copy()
 display.columns = ["Predicted finish", "Driver", "Team", "Qualifying", "Model score"]
+if has_blend:
+    display.insert(1, "Blended finish", pred["blended_position"].to_numpy())
 styled = display.style.format({"Predicted finish": "P{:.0f}",
+                               "Blended finish": "P{:.0f}",
                                "Qualifying": "P{:.0f}",
                                "Model score": "{:.1f}"})
-styled = styled.map(wc.position_css, subset=["Predicted finish", "Qualifying"])
+styled = styled.map(wc.position_css, subset=["Predicted finish", "Blended finish", "Qualifying"])
 styled = wc.style_driver_team_columns(styled, pred, colors)
 st.subheader(f"Predicted finishing order — {result['circuit']}")
 st.dataframe(styled, width="stretch", hide_index=True)
-st.success(f"**Predicted podium:** {wc.drivers_md(pred.head(3)['driver'],
-                                                  wc.team_by_driver(pred), colors)}")
+st.caption("**Predicted finish** — the gain model (positions gained vs the custom grid); "
+           "**Blended finish** — the average of the gain and direct models' projected finishes, re-ranked.")
+if has_blend:
+    p1, p2 = st.columns(2)
+    p1.success(f"**Predicted podium (gain):** {wc.drivers_md(pred.head(3)['driver'],
+                                                        wc.team_by_driver(pred), colors)}")
+    p2.success(f"**Predicted podium (blend):** "
+               f"{wc.drivers_md(pred.sort_values('blended_position').head(3)['driver'],
+                                wc.team_by_driver(pred), colors)}")
+else:
+    st.success(f"**Predicted podium:** {wc.drivers_md(pred.head(3)['driver'],
+                                                      wc.team_by_driver(pred), colors)}")
 st.caption(f"Trained on {result['training_rows']:,} historical race-driver rows. "
            f"Circuit-specific form is used when this circuit exists in the bundled history.")

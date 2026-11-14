@@ -224,9 +224,10 @@ Common flags:
 --milestone {pole,winner,podium,first_dnf,fastest_lap,sprint_pole,sprint_win,champion}
 --budget MILLIONS                       # fantasy salary cap (default: 100)
 --model {fast,optimized}
---models {both,gain,direct}      # race pipeline
---models {both,anchor,direct}    # grid pipeline
---models {both,remaining,direct} # championship pipeline
+--models {both,gain,direct,blend}      # race pipeline
+--models {both,anchor,direct,blend}    # grid pipeline
+--models {both,remaining,direct,blend} # championship pipeline
+--models {both,delta,direct,blend}     # fantasy pipeline
 --refresh
 --min-train-rounds N
 --no-model-cache
@@ -261,11 +262,12 @@ This pipeline predicts race finishing positions.
 Key behavior:
 
 - Uses two models: gain vs direct
+- A third **blended** prediction — the element-wise mean of both models' projected finishes, re-ranked — is computed whenever both models train (no fit of its own); `--models blend` reports it alone
 - Base comparison is grid order
 - Supports three target modes:
   - post: review a completed round
   - pre: predict after qualifying when grid is known
-  - prequali: predict before qualifying; the direct model runs alone because there is no grid to anchor the gain model to
+  - prequali: predict before qualifying; the direct model runs alone because there is no grid to anchor the gain model to (so there is no blend either)
 - Trains with rolling historical backtests and reports MAE, podium hit rate, rank correlation, etc.
 
 It is designed to work even when qualifying has not happened yet: the prequali mode uses practice and season-form data without a grid.
@@ -277,6 +279,7 @@ This pipeline predicts qualifying positions.
 Key behavior:
 
 - Uses anchor vs direct models
+- A third **blended** prediction — the element-wise mean of both models' projected scores, re-ranked — is computed whenever both models train (no fit of its own); `--models blend` reports it alone
 - Base comparison is last-quali persistence
 - Uses FP1/FP2 pace as the core set, with FP3 and sprint-race results included when available
 - Supports regular pre-quali predictions even though some features are still NaN before those sessions occur
@@ -288,6 +291,7 @@ This pipeline projects the final championship points table — drivers' or const
 Key behavior:
 
 - Uses two models: remaining-points (final − points so far) vs direct (absolute final total); both are compared against a naive run-rate baseline (current points + season-average per round × remaining rounds)
+- A third **blended** projection — the element-wise mean of both models' projected final totals, re-ranked — is computed whenever both models train (no fit of its own); `--models blend` reports it alone
 - A snapshot at round N includes round N itself — it is the championship state as of the end of that round, exactly what a live forecast sees
 - A mid-season snapshot cannot know its own season's final points, so the models train across seasons: every training row's target is an entrant's final points of a complete earlier season (`data/season_*.csv`; the target season never trains its own forecast)
 - The backtest is leave-one-season-out: every complete bundled season is forecast after each of its rounds, each forecast trained only on earlier complete seasons; a season's final round is skipped because there is nothing left to forecast
@@ -321,6 +325,8 @@ The championship model is the one season-level target: it scores every driver's 
 The fantasy pipeline predicts each driver's expected official F1 Fantasy score for a target weekend, derives constructor projections from those driver scores, and solves the roster problem exactly. The recommended team contains **five drivers, two distinct constructors, and one DRS booster** (the booster doubles the selected driver's points). Every candidate roster is enumerated and scored, so the chosen lineup is globally optimal under the configured hard budget cap rather than a greedy points-per-million heuristic. If the cap cannot fit the minimum roster, the pipeline fails clearly instead of returning an illegal over-budget team.
 
 The delta model predicts deviation from each driver's prior season form; the direct model predicts absolute fantasy points. Both use shifted driver/team form, practice pace, qualifying/grid information, sprint results when available, points, and DNF rate. Team aggregates are calculated at team-round granularity before shifting, preventing the second driver in a round from seeing current-round information. For the current season, prices are fetched from the official public F1 Fantasy game-day feed (`fantasy.formula1.com/feeds/drivers/...`) for the selected target round, including transfer-aware active-driver handling and constructor-name aliases. `data/fantasy_prices.csv` is retained as an offline fallback, followed by bounded performance-based estimates only for assets missing from both sources. Rolling backtests compare the model lineup with a season-form baseline and the hindsight-optimal dream lineup.
+
+Whenever both lanes train, the element-wise mean of their driver projections is optimized as a third **blended** lineup (no fit of its own) and scored in parallel — under the default `--models both` it is reported alongside the direct model's recommendation, and `--models blend` makes the blended lineup the recommendation itself.
 
 ### 6) Custom race pipeline (`pipelines/predict_custom_race.py`)
 

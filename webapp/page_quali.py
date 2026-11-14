@@ -1,4 +1,5 @@
-"""Qualifying prediction page: anchor model vs direct model vs persistence baseline."""
+"""Qualifying prediction page: anchor model vs direct model vs their blend,
+against the persistence baseline."""
 
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ NOTICE_KEY = f"{KIND}_reload_notice"
 st.title("Qualifying Prediction")
 st.caption("Predicts the qualifying classification. **Anchor model**: change vs each driver's "
            "previous quali result. **Direct model**: absolute position. "
+           "**Blended model**: the average of both models' projected scores, re-ranked. "
            "**Baseline**: repeating the last qualifying order. "
            "Features use whatever has run before qualifying — FP1/FP2 always, plus sprint "
            "qualifying, FP3 and sprint-race results once those sessions have happened; they "
@@ -93,6 +95,7 @@ event_name = result["event"]
 features = result["features"]
 records = result["records"]
 anchor = result["main"]
+blend = result.get("blend")
 imp_anchor = result["imp_main"]
 imp_direct = result["imp_direct"]
 colors = wc.team_colors(used_year)
@@ -135,6 +138,10 @@ fmt = {
     "Anchor model": "P{:.0f}",
     "Direct model": "P{:.0f}",
 }
+has_blend = blend is not None
+if has_blend:
+    disp.insert(2, "Blended model", ordered["blend_pos"].astype(int).to_numpy())
+    fmt["Blended model"] = "P{:.0f}"
 if mode == "post":
     disp["Actual"] = ordered["quali_pos"].to_numpy()
     disp["Error (anchor)"] = (ordered["pred_pos"] - ordered["quali_pos"]).to_numpy()
@@ -142,21 +149,34 @@ if mode == "post":
     fmt["Actual"] = lambda v: "-" if pd.isna(v) else f"P{v:.0f}"
     fmt["Error (anchor)"] = error_fmt
     fmt["Error (direct)"] = error_fmt
+    if has_blend:
+        disp["Error (blend)"] = (ordered["blend_pos"] - ordered["quali_pos"]).to_numpy()
+        fmt["Error (blend)"] = error_fmt
 
 styled = disp.style.format(fmt, na_rep="")
-for col in ("Anchor model", "Direct model", "Actual"):
+for col in ("Anchor model", "Blended model", "Direct model", "Actual"):
     if col in disp.columns:
         styled = styled.map(wc.position_css, subset=[col])
 if mode == "post":
-    styled = styled.map(wc.zero_error_css, subset=["Error (anchor)", "Error (direct)"])
+    error_cols = [c for c in ("Error (anchor)", "Error (direct)", "Error (blend)") if c in disp.columns]
+    styled = styled.map(wc.zero_error_css, subset=error_cols)
 styled = wc.style_driver_team_columns(styled, ordered, colors)
 st.dataframe(styled, width="stretch", hide_index=True)
 
-p1, p2 = st.columns(2)
-p1.success(f"**Predicted pole (anchor):** "
-           f"{wc.driver_md(anchor.iloc[0]['driver'], driver_team, colors)}")
-p2.success(f"**Predicted pole (direct):** "
-           f"{wc.driver_md(anchor.sort_values('direct_pos').iloc[0]['driver'], driver_team, colors)}")
+if has_blend:
+    p1, p2, p3 = st.columns(3)
+    p1.success(f"**Predicted pole (anchor):** "
+               f"{wc.driver_md(anchor.iloc[0]['driver'], driver_team, colors)}")
+    p2.success(f"**Predicted pole (direct):** "
+               f"{wc.driver_md(anchor.sort_values('direct_pos').iloc[0]['driver'], driver_team, colors)}")
+    p3.success(f"**Predicted pole (blend):** "
+               f"{wc.driver_md(blend.iloc[0]['driver'], driver_team, colors)}")
+else:
+    p1, p2 = st.columns(2)
+    p1.success(f"**Predicted pole (anchor):** "
+               f"{wc.driver_md(anchor.iloc[0]['driver'], driver_team, colors)}")
+    p2.success(f"**Predicted pole (direct):** "
+               f"{wc.driver_md(anchor.sort_values('direct_pos').iloc[0]['driver'], driver_team, colors)}")
 if mode == "post":
     pole_rows = features.loc[(features["round"] == target) & (features["quali_pos"] == 1), "driver"]
     if not pole_rows.empty:
@@ -165,14 +185,17 @@ if mode == "post":
 
 # --- final predicted grids diagram -----------------------------------------
 lanes = [("anchor model", anchor, "pred_pos"), ("direct model", anchor, "direct_pos")]
+if has_blend:
+    lanes.insert(2, ("blended model", anchor, "blend_pos"))
 lanes.append(("actual grid" if mode == "post" else "last quali grid",
               anchor, "quali_pos" if mode == "post" else "quali_pos_last"))
 chart = wc.predicted_order_chart(
     lanes, {10.5: "Q3 cut", 16.5: "Q2 cut"}, colors, "grid slot")
 st.altair_chart(chart, theme="streamlit", width="stretch")
 st.caption("Driver codes sit at each model's predicted grid slot "
-           "(bottom lane = anchor model, middle = direct model, "
-           "top lane = actual grid or last quali grid); "
+           "(bottom lane = anchor model, middle = direct model"
+           + (", then the blended model, " if has_blend else ", ")
+           + "top lane = actual grid or last quali grid); "
            "dashed lines mark the cuts — P1–P10 reach Q3, P1–P16 reach Q2.")
 
 # --- backtest --------------------------------------------------------------
@@ -185,6 +208,7 @@ if not records:
 else:
     bt = pd.DataFrame(records)
     n = len(bt)
+    has_bt_blend = "blend_mae" in bt.columns
     m = {
         "anchor_mae": bt["anchor_mae"].mean(),
         "direct_mae": bt["direct_mae"].mean(),
@@ -196,41 +220,75 @@ else:
         "anchor_corr": bt["anchor_corr"].mean(),
         "direct_corr": bt["direct_corr"].mean(),
     }
+    if has_bt_blend:
+        m.update({
+            "blend_mae": bt["blend_mae"].mean(),
+            "blend_podium": 100 * bt["blend_podium"].sum() / (3 * n),
+            "blend_pole": 100 * bt["blend_pole"].mean(),
+            "blend_corr": bt["blend_corr"].mean(),
+        })
 
-    r1c1, r1c2, r1c3 = st.columns(3)
+    r1c1, r1c2, r1c3, r1c4 = st.columns(4)
     r1c1.metric("Position MAE — anchor", f"{m['anchor_mae']:.2f}",
                 delta=f"{m['anchor_mae'] - m['persistence_mae']:+.2f} vs last-quali baseline",
                 delta_color="inverse")
     r1c2.metric("Position MAE — direct", f"{m['direct_mae']:.2f}",
                 delta=f"{m['direct_mae'] - m['persistence_mae']:+.2f} vs last-quali baseline",
                 delta_color="inverse")
-    r1c3.metric("Position MAE — persistence baseline", f"{m['persistence_mae']:.2f}")
+    if has_bt_blend:
+        r1c3.metric("Position MAE — blend", f"{m['blend_mae']:.2f}",
+                    delta=f"{m['blend_mae'] - m['persistence_mae']:+.2f} vs last-quali baseline",
+                    delta_color="inverse")
+    r1c4.metric("Position MAE — persistence baseline", f"{m['persistence_mae']:.2f}")
 
-    r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+    r2c1, r2c2, r2c3 = st.columns(3)
     r2c1.metric("Podium hit — anchor", f"{m['anchor_podium']:.0f}%")
     r2c2.metric("Podium hit — direct", f"{m['direct_podium']:.0f}%")
-    r2c3.metric("Pole hit — anchor", f"{m['anchor_pole']:.0f}%")
-    r2c4.metric("Pole hit — direct", f"{m['direct_pole']:.0f}%")
+    r2c3.metric("Podium hit — blend" if has_bt_blend else "Podium hit — persistence",
+                f"{m['blend_podium']:.0f}%" if has_bt_blend
+                else f"{100 * bt['anchor_podium'].sum() / (3 * n):.0f}%")
 
-    st.caption(f"Rank correlation over {n} predicted qualifying sessions — anchor: **{m['anchor_corr']:.2f}**, "
-               f"direct: **{m['direct_corr']:.2f}**")
+    r3c1, r3c2, r3c3 = st.columns(3)
+    r3c1.metric("Pole hit — anchor", f"{m['anchor_pole']:.0f}%")
+    r3c2.metric("Pole hit — direct", f"{m['direct_pole']:.0f}%")
+    r3c3.metric("Pole hit — blend", f"{m['blend_pole']:.0f}%" if has_bt_blend else "–")
 
-    wc.degenerate_backtest_note(bt, ["anchor_train_rounds", "direct_train_rounds"],
-                                "the last-quali order")
+    corr_caption = (f"Rank correlation over {n} predicted qualifying sessions — "
+                    f"anchor: **{m['anchor_corr']:.2f}**, direct: **{m['direct_corr']:.2f}**")
+    if has_bt_blend:
+        corr_caption += f", blend: **{m['blend_corr']:.2f}**"
+    st.caption(corr_caption)
+
+    train_cols = ["anchor_train_rounds", "direct_train_rounds"]
+    if has_bt_blend:
+        train_cols.append("blend_train_rounds")
+    wc.degenerate_backtest_note(bt, train_cols, "the last-quali order")
 
     st.markdown("**Qualifying prediction error by round**")
-    mae_df = bt.set_index("round")[["anchor_mae", "direct_mae", "persistence_mae"]].rename(columns={
-        "anchor_mae": "Anchor model", "direct_mae": "Direct model",
-        "persistence_mae": "Last-quali baseline"})
+    mae_cols = ["anchor_mae", "direct_mae", "persistence_mae"]
+    mae_names = {"anchor_mae": "Anchor model", "direct_mae": "Direct model",
+                 "persistence_mae": "Last-quali baseline"}
+    if has_bt_blend:
+        mae_cols.insert(2, "blend_mae")
+        mae_names["blend_mae"] = "Blended model"
+    mae_df = bt.set_index("round")[mae_cols].rename(columns=mae_names)
     st.bar_chart(mae_df, x_label="Round", y_label="MAE (positions)", stack=False)
 
     with st.expander("Per-round backtest table"):
-        table = bt[["round", "event", "anchor_mae", "direct_mae", "persistence_mae",
-                    "anchor_podium", "direct_podium", "anchor_pole", "direct_pole"]].copy()
-        table.columns = ["Round", "Event", "Anchor MAE", "Direct MAE", "Persistence MAE",
-                         "Anchor podium hits", "Direct podium hits", "Anchor pole", "Direct pole"]
-        table["Anchor pole"] = table["Anchor pole"].map({1: "pole", 0: "–"})
-        table["Direct pole"] = table["Direct pole"].map({1: "pole", 0: "–"})
+        cols = ["round", "event", "anchor_mae", "direct_mae", "persistence_mae",
+                "anchor_podium", "direct_podium", "anchor_pole", "direct_pole"]
+        names = ["Round", "Event", "Anchor MAE", "Direct MAE", "Persistence MAE",
+                 "Anchor podium hits", "Direct podium hits", "Anchor pole", "Direct pole"]
+        if has_bt_blend:
+            cols[4:4] = ["blend_mae"]
+            names[4:4] = ["Blend MAE"]
+            cols += ["blend_podium", "blend_pole"]
+            names += ["Blend podium hits", "Blend pole"]
+        table = bt[cols].copy()
+        table.columns = names
+        for name in names:
+            if name.endswith("pole"):
+                table[name] = table[name].map({1: "pole", 0: "–"})
         st.dataframe(table, width="stretch", hide_index=True)
 
     # --- pole points table ---------------------------------------------------
@@ -238,31 +296,46 @@ else:
     st.caption("+15 for a correctly predicted pole position, 0 otherwise. "
                "Maximum 15 points per round.")
 
-    pts = bt[["round", "event", "anchor_points", "direct_points"]].copy()
-    pts.columns = ["Round", "Event", "Anchor model", "Direct model"]
+    pts_cols = ["round", "event", "anchor_points", "direct_points"]
+    pts_names = ["Round", "Event", "Anchor model", "Direct model"]
+    if has_bt_blend:
+        pts_cols.insert(3, "blend_points")
+        pts_names.insert(3, "Blended model")
+    pts = bt[pts_cols].copy()
+    pts.columns = pts_names
     pts["Round"] = pts["Round"].astype("Int64")
-    summary = pd.DataFrame([
+    summary_rows = [
         {"Round": pd.NA, "Event": "Season total",
          "Anchor model": bt["anchor_points"].sum(), "Direct model": bt["direct_points"].sum()},
         {"Round": pd.NA, "Event": "Average per round",
          "Anchor model": bt["anchor_points"].mean(), "Direct model": bt["direct_points"].mean()},
-    ])
+    ]
+    if has_bt_blend:
+        summary_rows[0]["Blended model"] = bt["blend_points"].sum()
+        summary_rows[1]["Blended model"] = bt["blend_points"].mean()
+    summary = pd.DataFrame(summary_rows)
     pts = pd.concat([pts, summary], ignore_index=True)
     points_fmt = lambda v: "" if pd.isna(v) else f"{v:g}"
     styled = (pts.style
-              .format({"Round": "{:.0f}", "Anchor model": points_fmt, "Direct model": points_fmt}, na_rep="")
+              .format({"Round": "{:.0f}", "Anchor model": points_fmt,
+                       "Direct model": points_fmt, "Blended model": points_fmt}, na_rep="")
               .apply(wc.bold_row_style, subset=pd.IndexSlice[len(pts) - 2:, :]))
     st.dataframe(styled, width="stretch", hide_index=True)
 
     # --- predicted pole table -------------------------------------------------
     st.subheader("Predicted pole by round")
-    poles = bt[["round", "event", "anchor_top1", "direct_top1", "actual_top1"]].copy()
-    poles.columns = ["Round", "Event", "Predicted pole (anchor)",
-                     "Predicted pole (direct)", "Actual pole"]
+    pole_cols = ["round", "event", "anchor_top1", "direct_top1", "actual_top1"]
+    pole_names = ["Round", "Event", "Predicted pole (anchor)",
+                  "Predicted pole (direct)", "Actual pole"]
+    if has_bt_blend:
+        pole_cols.insert(3, "blend_top1")
+        pole_names.insert(3, "Predicted pole (blend)")
+    poles = bt[pole_cols].copy()
+    poles.columns = pole_names
 
     css_frame = pd.DataFrame("", index=poles.index, columns=poles.columns)
     for i, row in poles.iterrows():
-        for col in ("Predicted pole (anchor)", "Predicted pole (direct)"):
+        for col in [c for c in poles.columns if c.startswith("Predicted pole")]:
             hit = row[col] == row["Actual pole"]
             css_frame.at[i, col] = wc.team_css(driver_team.get(row[col], ""), colors, bold=hit)
         css_frame.at[i, "Actual pole"] = wc.team_css(driver_team.get(row["Actual pole"], ""), colors, bold=True)

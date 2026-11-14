@@ -40,8 +40,8 @@ def _features_frame(rounds=4, per_round=10, seed=11):
     rows = []
     for rnd in range(1, rounds + 1):
         for i in range(per_round):
-            row = {"round": rnd, "driver_number": str(i + 1), "driver": f"D{i}",
-                   "team": f"T{i % 3}"}
+            row = {"round": rnd, "event": f"Round {rnd}", "driver_number": str(i + 1),
+                   "driver": f"D{i}", "team": f"T{i % 3}"}
             for col in predict_race.FEATURES:
                 row[col] = np.nan
             row.update({
@@ -260,6 +260,70 @@ def test_train_model_weights_recent_rounds_higher(monkeypatch, tmp_path):
     assert weights.max() == pytest.approx(1.0)   # the newest round
     assert np.all(np.diff(weights) >= -1e-12)    # non-decreasing with recency
     assert len(weights) == len(features[features["round"] < 4])
+
+
+def test_blend_averages_both_lanes_projections():
+    """The blended lane is the element-wise mean of the gain lane's
+    grid-anchored projected finish and the direct lane's absolute one,
+    re-ranked into finishing positions (and attached to the final bundle)."""
+    features = _features_frame(rounds=4)
+    bundle = predict_race.final_predictions(features, 4, models="both")
+    gain, direct, blend = bundle["gain"], bundle["direct"], bundle["blend"]
+    assert set(blend["driver"]) == set(gain["driver"])
+
+    expected_finish = (gain.set_index("driver")["pred_finish"]
+                       + direct.set_index("driver")["pred_finish"]) / 2
+    blended = blend.set_index("driver")
+    assert np.allclose(blended["pred_finish"].sort_index(),
+                       expected_finish.sort_index())
+    # the blended frame is ranked by its own projected finish
+    assert np.allclose(
+        blended.sort_values("pred_finish")["pred_pos"], np.arange(1, len(blend) + 1))
+    # the gain frame carries the blend's order for the side-by-side table
+    assert "blend_pos" in gain.columns
+    assert np.allclose(
+        gain.set_index("driver")["blend_pos"].sort_index(),
+        blended["pred_pos"].sort_index())
+
+
+def test_backtest_records_carry_blend_fields():
+    """Under the default both-lanes run every record also carries the blended
+    lane's metrics; the single-lane selections leave them out."""
+    features = _features_frame(rounds=4)
+    records = predict_race.backtest_records(features, min_train_rounds=1, models="both")
+    assert records
+    for rec in records:
+        for field in ("blend_mae", "blend_podium", "blend_winner", "blend_corr",
+                      "blend_points", "blend_top1", "blend_train_rounds"):
+            assert field in rec
+        assert 0 <= rec["blend_podium"] <= 3
+        assert rec["blend_winner"] in (0, 1)
+        assert rec["blend_train_rounds"] <= min(rec["gain_train_rounds"],
+                                                rec["direct_train_rounds"])
+
+    gain_only = predict_race.backtest_records(features, 1, models="gain")
+    assert all("blend_mae" not in rec for rec in gain_only)
+
+    blend_only = predict_race.backtest_records(features, 1, models="blend")
+    assert blend_only
+    for rec in blend_only:
+        assert "blend_mae" in rec
+        assert "gain_mae" not in rec and "direct_mae" not in rec
+        assert rec["grid_mae"] >= 0  # the shared baseline stays
+
+
+def test_final_predictions_models_blend_reports_the_blend_alone():
+    features = _features_frame(rounds=4)
+    both = predict_race.final_predictions(features, 4, models="both")
+    only = predict_race.final_predictions(features, 4, models="blend")
+    # the blend needs both underlying models, so they train either way
+    assert "gain_model" in only and "direct_model" in only
+    assert "blend" in only
+    assert np.allclose(only["blend"]["pred_finish"].sort_index(),
+                       both["blend"]["pred_finish"].sort_index())
+    # but no side-by-side columns: the blend is the reported lane
+    assert "direct_pos" not in only["gain"].columns
+    assert "blend_pos" not in only["gain"].columns
 
 
 def test_stale_rounds_flags_only_fully_gridless_rounds():

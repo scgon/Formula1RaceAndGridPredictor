@@ -1,6 +1,9 @@
 """Qualifying/grid prediction: anchor model (change vs last quali) vs direct
-model (absolute position), baselined against last-quali persistence. Features
-use whatever has run before qualifying: FP1/FP2 always, plus sprint
+model (absolute position), baselined against last-quali persistence. Whenever
+both lanes train, their raw projections are also averaged into a third,
+blended prediction (no fit of its own — the mean of the anchor lane's
+last-quali-anchored score and the direct lane's absolute one, re-ranked).
+Features use whatever has run before qualifying: FP1/FP2 always, plus sprint
 qualifying, FP3 and the sprint race when those sessions have already
 happened — they are never mandatory, so predictions work the day before
 qualifying too (relying on Friday practice and historical form there).
@@ -348,11 +351,47 @@ def predict_round(model, features, target_round, mode="anchor", use_features=Non
     return rows.sort_values("pred_pos")
 
 
+def blend_frames(anchor, direct):
+    """The blended lane's prediction frame: the element-wise mean of the
+    anchor lane's last-quali-anchored projected score and the direct lane's
+    absolute one, re-ranked into grid slots. Both frames cover the same
+    drivers (every entrant of the round); a driver one lane somehow lacks
+    keeps the other lane's projection."""
+    direct_score = anchor["driver"].map(direct.set_index("driver")["pred_score"])
+    blend = anchor.copy()
+    blend["pred_score"] = common.blend_scores(anchor["pred_score"].to_numpy(dtype=float),
+                                              direct_score.to_numpy(dtype=float))
+    blend["pred_pos"] = blend["pred_score"].rank(method="first").astype(int)
+    return blend.sort_values("pred_pos").reset_index(drop=True)
+
+
+def blend_record(rec, anchor, direct, anchor_train, direct_train, actual_top3, pole):
+    """Add the blended lane's metrics to one backtest record: mean absolute
+    position error, podium overlap, pole hit, rank correlation, pole points
+    and top pick — computed from the two lanes' prediction frames."""
+    blend = blend_frames(anchor, direct)
+    blend_scored = blend[blend["quali_pos"].notna()]
+    blend_top1 = blend.iloc[0]["driver"]
+    rec.update({
+        "blend_mae": float((blend_scored["pred_pos"] - blend_scored["quali_pos"]).abs().mean()),
+        "blend_podium": len(actual_top3 & set(blend.head(3)["driver"])),
+        "blend_pole": 1 if blend_top1 == pole else 0,
+        "blend_corr": common.rank_corr(blend_scored["pred_pos"], blend_scored["quali_pos"]),
+        "blend_points": 15 if blend_top1 == pole else 0,
+        "blend_top1": blend_top1,
+        "blend_train_rounds": int(len(set(anchor_train["round"].unique())
+                                      & set(direct_train["round"].unique()))),
+    })
+    return rec
+
+
 def backtest_records(features, min_train_rounds, profile="fast", models="both"):
     """Rolling backtest of the selected models; one metrics dict per predicted
-    round. models picks what trains: "both" (default), "anchor" or "direct" —
-    records then carry only the trained model's fields alongside the shared
-    baseline/actual fields.
+    round. models picks what trains: "both" (default), "anchor", "direct" or
+    "blend" (the average of both lanes' projections, which trains both
+    underlying models). Records carry the selected lane's fields alongside
+    the shared baseline/actual fields; whenever both lanes train they also
+    carry the blended lane's.
 
     Alongside the CLI-reported metrics, each record carries the pole points
     (+15 for a correctly predicted pole), the predicted/actual pole names
@@ -368,18 +407,18 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both"):
             continue
         event = str(features.loc[features["round"] == r, "event"].iloc[0])
         try:
-            if models in ("both", "anchor"):
+            if models in ("both", "anchor", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training anchor model{tune_note}...")
                 anchor_model, anchor_train, anchor_used, _ = train_model(features, r, "anchor", profile)
-            if models in ("both", "direct"):
+            if models in ("both", "direct", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training direct model{tune_note}...")
                 direct_model, direct_train, direct_used, _ = train_model(features, r, "direct", profile)
         except ValueError:
             continue
         anchor = direct = None
-        if models in ("both", "anchor"):
+        if models in ("both", "anchor", "blend"):
             anchor = predict_round(anchor_model, features, r, "anchor", anchor_used)
-        if models in ("both", "direct"):
+        if models in ("both", "direct", "blend"):
             direct = predict_round(direct_model, features, r, "direct", direct_used)
         scored = (anchor if anchor is not None else direct)
         scored = scored[scored["quali_pos"].notna()]
@@ -390,7 +429,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both"):
         actual_top3 = set(features.loc[(features["round"] == r) & (features["quali_pos"] <= 3), "driver"])
         persistence = anchor_value(scored).rank(method="first")
         rec = {"round": r, "event": event}
-        if anchor is not None:
+        if anchor is not None and models != "blend":
             anchor_top1 = anchor.iloc[0]["driver"]
             rec.update({
                 "anchor_mae": float((scored["pred_pos"] - scored["quali_pos"]).abs().mean()),
@@ -401,7 +440,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both"):
                 "anchor_top1": anchor_top1,
                 "anchor_train_rounds": int(anchor_train["round"].nunique()),
             })
-        if direct is not None:
+        if direct is not None and models != "blend":
             direct_scored = direct[direct["quali_pos"].notna()]
             direct_top1 = direct.iloc[0]["driver"]
             rec.update({
@@ -413,22 +452,29 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both"):
                 "direct_top1": direct_top1,
                 "direct_train_rounds": int(direct_train["round"].nunique()),
             })
+        if anchor is not None and direct is not None:
+            rec = blend_record(rec, anchor, direct, anchor_train, direct_train,
+                               actual_top3, pole)
         rec.update({
             "persistence_mae": float((persistence - scored["quali_pos"]).abs().mean()),
             "actual_top1": pole,
         })
         records.append(rec)
         detail = ""
-        if anchor is not None:
+        if "anchor_mae" in rec:
             detail += f"anchor {rec['anchor_mae']:.1f}"
-        if anchor is not None and direct is not None:
+        if "anchor_mae" in rec and "direct_mae" in rec:
             detail += " / "
-        if direct is not None:
+        if "direct_mae" in rec:
             detail += f"direct {rec['direct_mae']:.1f}"
+        if "blend_mae" in rec:
+            if detail:
+                detail += " / "
+            detail += f"blend {rec['blend_mae']:.1f}"
         podium = "/".join(str(rec[k]) for k in
-                          ("anchor_podium", "direct_podium") if k in rec)
+                          ("anchor_podium", "direct_podium", "blend_podium") if k in rec)
         pole_cells = "/".join("hit" if rec[k] else "-" for k in
-                              ("anchor_pole", "direct_pole") if k in rec)
+                              ("anchor_pole", "direct_pole", "blend_pole") if k in rec)
         common.vprint(2, f"  round {r:>2} result: {detail} / lastQ {rec['persistence_mae']:.1f} "
                       f"| podium {podium} | pole {pole_cells}")
     return records
@@ -437,8 +483,11 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both"):
 def backtest_report(records, models="both"):
     show_anchor = models in ("both", "anchor")
     show_direct = models in ("both", "direct")
+    show_blend = models in ("both", "blend")
     if show_anchor and show_direct:
         print("\n=== Rolling backtest: anchor model (change vs last quali) vs direct model (absolute quali position) ===")
+    elif show_blend:
+        print("\n=== Rolling backtest: blended model (mean of the anchor and direct projections) vs last-quali persistence baseline ===")
     else:
         print(f"\n=== Rolling backtest: {models} model vs last-quali persistence baseline ===")
     if common.VERBOSITY >= 1:
@@ -447,6 +496,8 @@ def backtest_report(records, models="both"):
             header += f" {'anchor':>6}"
         if show_direct:
             header += f" {'direct':>6}"
+        if show_blend:
+            header += f" {'blend':>6}"
         header += f" {'lastQ':>6} {'podium':>8} {'pole':>8}"
         print(header)
         for rec in records:
@@ -455,10 +506,12 @@ def backtest_report(records, models="both"):
                 line += f" {rec['anchor_mae']:>6.1f}"
             if show_direct:
                 line += f" {rec['direct_mae']:>6.1f}"
+            if show_blend:
+                line += f" {rec['blend_mae']:>6.1f}"
             podium = "/".join(str(rec[k]) for k in
-                              ("anchor_podium", "direct_podium") if k in rec)
+                              ("anchor_podium", "direct_podium", "blend_podium") if k in rec)
             pole = "/".join("hit" if rec[k] else "-" for k in
-                            ("anchor_pole", "direct_pole") if k in rec)
+                            ("anchor_pole", "direct_pole", "blend_pole") if k in rec)
             line += f" {rec['persistence_mae']:>6.1f} {podium:>8} {pole:>8}"
             print(line)
     if not records:
@@ -471,6 +524,8 @@ def backtest_report(records, models="both"):
         header += f" {'anchor':>7}"
     if show_direct:
         header += f" {'direct':>8}"
+    if show_blend:
+        header += f" {'blend':>7}"
     header += f" {'last-quali':>10}"
     print(header)
     line = f"{'position MAE':<28}"
@@ -478,6 +533,8 @@ def backtest_report(records, models="both"):
         line += f"{np.mean([x['anchor_mae'] for x in records]):>7.2f}"
     if show_direct:
         line += f"{np.mean([x['direct_mae'] for x in records]):>8.2f}"
+    if show_blend:
+        line += f"{np.mean([x['blend_mae'] for x in records]):>7.2f}"
     line += f"{np.mean([x['persistence_mae'] for x in records]):>10.2f}"
     print(line)
     line = f"{'podium hit rate':<28}"
@@ -485,18 +542,24 @@ def backtest_report(records, models="both"):
         line += f"{100 * sum(x['anchor_podium'] for x in records) / (3 * n):>6.0f}%"
     if show_direct:
         line += f"{100 * sum(x['direct_podium'] for x in records) / (3 * n):>7.0f}%"
+    if show_blend:
+        line += f"{100 * sum(x['blend_podium'] for x in records) / (3 * n):>6.0f}%"
     print(line)
     line = f"{'pole hit rate':<28}"
     if show_anchor:
         line += f"{100 * sum(x['anchor_pole'] for x in records) / n:>6.0f}%"
     if show_direct:
         line += f"{100 * sum(x['direct_pole'] for x in records) / n:>7.0f}%"
+    if show_blend:
+        line += f"{100 * sum(x['blend_pole'] for x in records) / n:>6.0f}%"
     print(line)
     line = f"{'rank correlation':<28}"
     if show_anchor:
         line += f"{np.nanmean([x['anchor_corr'] for x in records]):>7.2f}"
     if show_direct:
         line += f"{np.nanmean([x['direct_corr'] for x in records]):>8.2f}"
+    if show_blend:
+        line += f"{np.nanmean([x['blend_corr'] for x in records]):>7.2f}"
     print(line)
 
 
@@ -505,27 +568,30 @@ def final_predictions(features, target, profile="fast", models="both"):
     `target`.
 
     Returns models, the training set and the prediction frames of the
-    selected models; with both models selected the anchor frame carries a
-    direct_pos column for side-by-side display. The feature lists actually
-    used by each model (all-NaN training columns dropped) are returned as
-    anchor_features / direct_features, and the hyperparameters the profile
-    selected as anchor_params / direct_params (None = fixed fast values,
-    either because profile="fast" or because there was too little data to
-    tune on). models selects what trains: "both" (default), "anchor" or
-    "direct" — the bundle contains only the selected models' keys. Prints
-    one live progress line per trained model (streamed into the web app's
-    download log).
+    selected models; with both models selected the anchor frame carries
+    direct_pos and blend_pos columns for side-by-side display, plus a
+    "blend" entry — the blended lane's own frame (the element-wise mean of
+    both lanes' projected scores, re-ranked; see blend_frames). The feature
+    lists actually used by each model (all-NaN training columns dropped) are
+    returned as anchor_features / direct_features, and the hyperparameters
+    the profile selected as anchor_params / direct_params (None = fixed fast
+    values, either because profile="fast" or because there was too little
+    data to tune on). models selects what trains: "both" (default),
+    "anchor", "direct" or "blend" (which trains both underlying models and
+    reports their blend) — the bundle contains only the selected models'
+    keys. Prints one live progress line per trained model (streamed into the
+    web app's download log).
     """
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     bundle = {}
-    if models in ("both", "anchor"):
+    if models in ("both", "anchor", "blend"):
         common.vprint(1, f"training final anchor model{tune_note}...")
         anchor_model, train_set, anchor_used, anchor_params = train_model(features, target, "anchor", profile)
         anchor = predict_round(anchor_model, features, target, "anchor", anchor_used)
         bundle.update({"anchor_model": anchor_model, "anchor": anchor,
                        "train": train_set, "anchor_features": anchor_used,
                        "anchor_params": anchor_params})
-    if models in ("both", "direct"):
+    if models in ("both", "direct", "blend"):
         common.vprint(1, f"training final direct model{tune_note}...")
         direct_model, direct_train, direct_used, direct_params = train_model(features, target, "direct", profile)
         direct = predict_round(direct_model, features, target, "direct", direct_used)
@@ -540,6 +606,13 @@ def final_predictions(features, target, profile="fast", models="both"):
             bundle["train"] = direct_train
         if models == "both":
             anchor["direct_pos"] = anchor["driver"].map(direct.set_index("driver")["pred_pos"]).astype(int)
+    if "anchor" in bundle and "direct" in bundle and models in ("both", "blend"):
+        blend = blend_frames(bundle["anchor"], bundle["direct"])
+        if models == "both":
+            bundle["anchor"]["blend_pos"] = (bundle["anchor"]["driver"]
+                                             .map(blend.set_index("driver")["pred_pos"])
+                                             .to_numpy())
+        bundle["blend"] = blend
     return bundle
 
 
@@ -559,15 +632,22 @@ def importance_frame(pred, mode="anchor"):
 
 def final_report(features, year, target, event_name, mode, profile="fast", models="both"):
     pred = final_predictions(features, target, profile, models)
-    with_anchor = "anchor" in pred
-    with_direct = "direct" in pred
-    rows = pred["anchor"] if with_anchor else pred["direct"]
+    with_anchor = "anchor" in pred and models != "blend"
+    with_direct = "direct" in pred and models != "blend"
+    with_blend = "blend" in pred
+    rows = pred["blend"] if with_blend and models == "blend" else (
+        pred["anchor"] if with_anchor else pred["direct"])
     print(f"\n=== Qualifying prediction: {year} {event_name} (round {target}) ===")
     print("predicting the qualifying classification; starting-grid penalties are not applied")
     if mode == "pre":
         print("pre-quali mode: features come from FP1/FP2, sprint qualifying, and\n"
               "FP3 / sprint race results when those sessions have already run\n")
-    if with_anchor and with_direct:
+    if with_anchor and with_direct and with_blend and "blend_pos" in rows:
+        header = (f"{'anchor':>6} {'direct':>6} {'blend':>6}  "
+                  f"{'driver':<4} {'team':<20}")
+    elif with_blend and models == "blend":
+        header = f"{'blend':>6}  {'driver':<4} {'team':<20}"
+    elif with_anchor and with_direct:
         header = f"{'anchor':>6} {'direct':>6}  {'driver':<4} {'team':<20}"
     elif with_anchor:
         header = f"{'anchor':>6}  {'driver':<4} {'team':<20}"
@@ -577,7 +657,11 @@ def final_report(features, year, target, event_name, mode, profile="fast", model
         header += f" {'actual':>7} {'delta':>6}"
     print(header)
     for _, row in rows.iterrows():
-        if with_anchor and with_direct:
+        if with_anchor and with_direct and with_blend and "blend_pos" in row:
+            line = (f"{'P' + str(row['pred_pos']):>6} {'P' + str(row['direct_pos']):>6} "
+                    f"{'P' + str(row['blend_pos']):>6}  "
+                    f"{row['driver']:<4} {row['team']:<20}")
+        elif with_anchor and with_direct:
             line = (f"{'P' + str(row['pred_pos']):>6} {'P' + str(row['direct_pos']):>6}  "
                     f"{row['driver']:<4} {row['team']:<20}")
         else:
@@ -594,6 +678,9 @@ def final_report(features, year, target, event_name, mode, profile="fast", model
         direct_pole = (rows.sort_values("direct_pos") if with_anchor else pred["direct"])
         lead = "" if with_anchor else "\n"
         print(f"{lead}Predicted pole (direct model)   : {direct_pole.iloc[0]['driver']}")
+    if with_blend:
+        lead = "" if (with_anchor or with_direct) else "\n"
+        print(f"{lead}Predicted pole (blend model)    : {pred['blend'].iloc[0]['driver']}")
     if mode == "post":
         pole_rows = features.loc[(features["round"] == target) & (features["quali_pos"] == 1), "driver"]
         if not pole_rows.empty:
@@ -691,9 +778,11 @@ def main():
                         help="model profile: 'fast' uses fixed hyperparameters, "
                              "'optimized' tunes them per model by minimizing "
                              "cross-validated MAE (better error, slower run)")
-    parser.add_argument("--models", choices=("both", "anchor", "direct"), default="both",
+    parser.add_argument("--models", choices=("both", "anchor", "direct", "blend"), default="both",
                         help="which models to train, backtest and predict: both "
-                             "(default), only the anchor model, or only the direct model")
+                             "(default), only the anchor model, only the direct model, "
+                             "or blend — the average of both lanes' projected scores, "
+                             "re-ranked (trains both underlying models)")
     parser.add_argument("--refresh", action="store_true",
                         help="re-download season data, ignoring the local cache")
     common.add_verbosity_args(parser)

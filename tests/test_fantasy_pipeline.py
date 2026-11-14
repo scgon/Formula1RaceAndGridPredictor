@@ -284,6 +284,7 @@ def test_backtest_records_and_final_predictions():
     assert len(records) == 3  # rounds 2, 3, 4
     for r in records:
         assert "model_pts" in r
+        assert "blend_pts" in r
         assert "base_pts" in r
         assert "dream_pts" in r
         assert "capture_pct" in r
@@ -295,6 +296,7 @@ def test_backtest_records_and_final_predictions():
     assert "archetypes" in pred
     assert "d_board" in pred
     assert "c_board" in pred
+    assert "blend_team" in pred
     assert pred["team_optimal"]["cost"] <= 100.0
 
     # Importance frame
@@ -312,6 +314,83 @@ def test_model_selection_trains_only_requested_lane():
     assert pred["direct_model"] is not None
     assert pred["delta_model"] is None
     assert pred["main_mode"] == "direct"
+    assert pred["blend"] is None  # no blend without both lanes
+
+
+def test_blend_drivers_is_the_nan_aware_mean():
+    """The blended lane averages both lanes' driver projections; the
+    constructor projections are re-derived from the blended drivers."""
+    d_delta = pd.DataFrame([
+        {"driver": "A", "team": "T1", "pred_points": 20.0, "actual_points": 22.0,
+         "fantasy_points": 22.0},
+        {"driver": "B", "team": "T1", "pred_points": 10.0, "actual_points": 8.0,
+         "fantasy_points": 8.0},
+    ])
+    d_direct = pd.DataFrame([
+        {"driver": "A", "team": "T1", "pred_points": 30.0, "actual_points": 22.0,
+         "fantasy_points": 22.0},
+        {"driver": "B", "team": "T1", "pred_points": 14.0, "actual_points": 8.0,
+         "fantasy_points": 8.0},
+    ])
+    blend = predict_fantasy.blend_drivers(d_delta, d_direct)
+    by_driver = blend.set_index("driver")
+    assert by_driver.at["A", "pred_points"] == pytest.approx(25.0)
+    assert by_driver.at["B", "pred_points"] == pytest.approx(12.0)
+    # sorted by projected points, descending
+    assert blend["pred_points"].is_monotonic_decreasing
+    assert list(blend["actual_points"]) == [22.0, 8.0]
+
+    c_blend = predict_fantasy.predict_constructors_from_drivers(blend)
+    t1 = c_blend.set_index("team").at["T1", "pred_points"]
+    # no grid column in this hand-built frame, so the progression bonus falls
+    # back to the flat 5.0 expectation + 5.0 pit stop on top of the drivers' sum
+    assert t1 == pytest.approx(25.0 + 12.0 + 10.0)
+
+
+def test_final_predictions_blend_under_both_and_blend_mode():
+    raw = _synthetic_season(rounds=4)
+    features = predict_fantasy.build_features(raw, year=2024)
+
+    # under "both" the direct lane still drives the recommendation and the
+    # blended lineup is optimized in parallel
+    pred = predict_fantasy.final_predictions(
+        features, target_round=4, year=2024, budget=100.0, models="both")
+    assert pred["main_mode"] == "direct"
+    assert pred["blend"] is not None
+    assert pred["c_blend"] is not None
+    assert pred["blend_team"] is not None
+    assert pred["blend_team"]["cost"] <= 100.0
+    expected = (pred["delta"].set_index("driver")["pred_points"]
+                + pred["direct"].set_index("driver")["pred_points"]) / 2
+    # the blend rounds to 2 decimals like the lanes' own outputs
+    assert np.allclose(pred["blend"].set_index("driver")["pred_points"].sort_index(),
+                       expected.sort_index(), atol=0.01)
+
+    # under "blend" the blended lineup IS the recommendation
+    blend_pred = predict_fantasy.final_predictions(
+        features, target_round=4, year=2024, budget=100.0, models="blend")
+    assert blend_pred["main_mode"] == "blend"
+    assert blend_pred["team_optimal"] == blend_pred["blend_team"]
+    # the boards are built from the blend's projections
+    board = blend_pred["d_board"].set_index("driver")["pred_points"].sort_index()
+    blendf = blend_pred["blend"].set_index("driver")["pred_points"].sort_index()
+    assert np.allclose(board, blendf)
+
+
+def test_backtest_records_carry_blend_pts():
+    raw = _synthetic_season(rounds=4)
+    features = predict_fantasy.build_features(raw, year=2024)
+    records = predict_fantasy.backtest_records(features, min_train_rounds=1,
+                                               year=2024, budget=100.0, models="both")
+    assert records
+    for rec in records:
+        assert "blend_pts" in rec and pd.notna(rec["blend_pts"])
+        assert rec["blend_pts"] >= 0
+
+    direct_only = predict_fantasy.backtest_records(features, min_train_rounds=1,
+                                                   year=2024, budget=100.0,
+                                                   models="direct")
+    assert all(pd.isna(rec["blend_pts"]) for rec in direct_only)
 
 
 def test_fitted_model_cache_thread_through(monkeypatch, tmp_path):

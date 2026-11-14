@@ -34,8 +34,9 @@ st.caption("Predicts expected Formula 1 Fantasy points and uses integer knapsack
            "under your chosen budget cap (official standard is **$100.0M**). "
            "**Direct model**: predicts absolute fantasy points (drives the recommendation). "
            "**Delta model**: predicts points above or below season form (reported in parallel). "
-           "Both train on every bundled season before the target, so early-season rounds "
-           "inherit the level knowledge of completed seasons. "
+           "**Blended model**: the average of both lanes' driver projections, optimized as its "
+           "own lineup. All of them train on every bundled season before the target, so "
+           "early-season rounds inherit the level knowledge of completed seasons. "
            "**Pre-quali mode**: predictions are made from practice pace (FP1/FP2) and form "
            "before qualifying runs — ideal for locking lineups before the deadline.")
 
@@ -50,12 +51,16 @@ with st.sidebar:
                        value=100.0, step=0.5,
                        help="Team salary cap in millions of dollars (official F1 Fantasy default is $100.0M).")
     models = st.selectbox(
-        "Model formulation", ["both", "delta", "direct"],
-        format_func=lambda x: "Delta model (vs season form)" if x == "delta"
-        else ("Direct points model" if x == "direct" else "Both (Direct + Delta)"),
+        "Model formulation", ["both", "delta", "direct", "blend"],
+        format_func=lambda x: ("Delta model (vs season form)" if x == "delta"
+                               else "Direct points model" if x == "direct"
+                               else "Blended (Direct + Delta average)" if x == "blend"
+                               else "Both (Direct + Delta + their blend)"),
         help="Direct model (absolute points) drives the recommendation and backtest "
              "under Both/Direct; the Delta model anchors to the driver's season "
-             "scoring average and is reported in parallel under Both.")
+             "scoring average and is reported in parallel under Both. Blended makes "
+             "the average of both lanes' projections the recommendation (both lanes "
+             "still train); under Both the blended lineup is reported in parallel.")
     schedule = wc.get_schedule(year)
     completed = wc.completed_round_numbers(schedule)
     selection = wc.target_selectbox(KIND, schedule, set(completed))
@@ -157,7 +162,12 @@ st.divider()
 
 # --- Selected Optimal Lineup -----------------------------------------------
 st.subheader("Recommended Optimal Lineup")
-st.caption("Globally optimal selection maximizing projected points under the budget cap.")
+if models == "blend":
+    st.caption("Globally optimal selection maximizing the **blended model's** projected "
+               "points (the element-wise mean of the direct and delta lanes) under the "
+               "budget cap.")
+else:
+    st.caption("Globally optimal selection maximizing projected points under the budget cap.")
 
 col_d, col_c = st.columns([3, 2])
 
@@ -201,6 +211,43 @@ if mode == "post" and actual_dream:
         f"**Post-Race Verdict:** The recommended lineup scored **{act_pts:.1f} actual fantasy points**, "
         f"capturing **{capture:.1f}%** of the theoretical Dream Team ceiling ({dream_pts:.1f} pts) "
         f"under the ${budget:.1f}M cap!", icon=":material/celebration:")
+
+# --- Blended-model lineup (reported in parallel under "both") ---------------
+blend_team = result.get("blend_team")
+if blend_team and models == "both":
+    st.markdown("---")
+    st.subheader("Blended-Model Lineup")
+    st.caption("The same optimizer run on the element-wise mean of the direct and delta "
+               "lanes' driver projections — a third recommendation to weigh against the "
+               "direct model's above.")
+    bcol_d, bcol_c = st.columns([3, 2])
+    with bcol_d:
+        st.markdown("##### 🏎️ Selected Drivers (5)")
+        b_rows = []
+        for d in blend_team["drivers"]:
+            is_drs = (d["name"] == blend_team["drs"])
+            b_rows.append({
+                "Driver": d["name"],
+                "Team": d["team"],
+                "Price": f"${d['price']:.1f}M",
+                "Role": "⚡ 2x DRS Booster" if is_drs else "Regular",
+                "Projected Pts": f"{d['points'] * 2:.1f}" if is_drs else f"{d['points']:.1f}",
+                "Value (PPM)": f"{d['ppm']:.2f}",
+            })
+        st.dataframe(pd.DataFrame(b_rows), width="stretch", hide_index=True)
+    with bcol_c:
+        st.markdown("##### 🏁 Selected Constructors (2)")
+        b_crows = []
+        for c in blend_team["constructors"]:
+            b_crows.append({
+                "Constructor": c["name"],
+                "Price": f"${c['price']:.1f}M",
+                "Projected Pts": f"{c['points']:.1f}",
+                "Value (PPM)": f"{c['ppm']:.2f}",
+            })
+        st.dataframe(pd.DataFrame(b_crows), width="stretch", hide_index=True)
+    st.metric("Blended lineup projected score", f"{blend_team['points']:.1f} pts",
+              delta=f"${blend_team['cost']:.1f}M of ${budget:.1f}M cap")
 
 st.divider()
 
@@ -297,27 +344,34 @@ with tab_backtest:
 
     if records:
         b_df = pd.DataFrame(records)
+        has_bt_blend = "blend_pts" in b_df.columns and b_df["blend_pts"].notna().any()
 
         # Cumulative points chart
-        cum_df = pd.DataFrame({
-            "Round": b_df["round"],
-            "Event": b_df["event"],
+        strategies = {
             "Model Recommended": b_df["model_pts"].cumsum(),
             "Naive Baseline": b_df["base_pts"].cumsum(),
             "Dream Team Ceiling": b_df["dream_pts"].cumsum(),
-        })
+        }
+        if has_bt_blend:
+            strategies = {"Model Recommended": strategies["Model Recommended"],
+                          "Blended Lineup": b_df["blend_pts"].cumsum(),
+                          **{k: v for k, v in strategies.items() if k != "Model Recommended"}}
+        cum_df = pd.DataFrame({"Round": b_df["round"], "Event": b_df["event"], **strategies})
 
         st.markdown("##### Cumulative Fantasy Points Over Season")
+        value_vars = list(strategies)
         chart_data = cum_df.melt(id_vars=["Round", "Event"],
-                                 value_vars=["Model Recommended", "Naive Baseline", "Dream Team Ceiling"],
+                                 value_vars=value_vars,
                                  var_name="Strategy", value_name="Cumulative Points")
 
+        palette = {"Model Recommended": "#00D2BE", "Blended Lineup": "#1e78ff",
+                   "Naive Baseline": "#999999", "Dream Team Ceiling": "#E10600"}
         chart = alt.Chart(chart_data).mark_line(point=True).encode(
             x=alt.X("Round:O", title="Championship Round"),
             y=alt.Y("Cumulative Points:Q", title="Total Cumulative Fantasy Points"),
             color=alt.Color("Strategy:N", scale=alt.Scale(
-                domain=["Model Recommended", "Naive Baseline", "Dream Team Ceiling"],
-                range=["#00D2BE", "#999999", "#E10600"]
+                domain=value_vars,
+                range=[palette[s] for s in value_vars]
             )),
             tooltip=["Round", "Event", "Strategy", "Cumulative Points"]
         ).properties(height=350)
@@ -329,17 +383,25 @@ with tab_backtest:
         d_tot = b_df["dream_pts"].sum()
         tot_cap = (m_tot / d_tot * 100.0) if d_tot > 0 else 0.0
 
-        bm1, bm2, bm3 = st.columns(3)
+        bm1, bm2, bm3, bm4 = st.columns(4)
         with bm1:
             st.metric("Total Model Fantasy Points", f"{m_tot:.0f} pts")
         with bm2:
+            if has_bt_blend:
+                blend_tot = b_df["blend_pts"].sum()
+                st.metric("Blended Lineup Total", f"{blend_tot:.0f} pts",
+                          delta=f"{blend_tot - m_tot:+.0f} vs model", delta_color="normal")
+            else:
+                st.metric("Blended Lineup Total", "–",
+                          delta="select the Blended formulation")
+        with bm3:
             st.metric("Advantage Over Baseline", f"{m_tot - b_tot:+.0f} pts",
                       delta=f"{m_tot - b_tot:+.0f} pts", delta_color="normal")
-        with bm3:
+        with bm4:
             st.metric("Points Captured of Dream Ceiling", f"{tot_cap:.1f}%")
 
         # Table
-        disp_rec = pd.DataFrame({
+        table_data = {
             "Round": b_df["round"],
             "Event": b_df["event"],
             "Model Lineup Score": b_df["model_pts"].map(lambda v: f"{v:.0f}"),
@@ -348,7 +410,11 @@ with tab_backtest:
             "Capture %": b_df["capture_pct"].map(lambda v: f"{v:.1f}%" if pd.notna(v) else "-"),
             "Budget Used": b_df["budget_used"].map(lambda v: f"${v:.1f}M"),
             "DRS Booster": b_df["drs"],
-        })
+        }
+        if has_bt_blend:
+            table_data["Blended Lineup Score"] = b_df["blend_pts"].map(
+                lambda v: f"{v:.0f}" if pd.notna(v) else "-")
+        disp_rec = pd.DataFrame(table_data)
         st.dataframe(disp_rec, width="stretch", hide_index=True)
     else:
         st.info("Not enough completed rounds to run a rolling backtest.")

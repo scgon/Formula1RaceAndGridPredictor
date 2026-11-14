@@ -16,7 +16,9 @@ train on the current season plus every bundled earlier season
 (history_pool), and team features aggregate on franchise-level constructor
 names (canonical_team) so mid-season renames do not split a team's history.
 With both lanes requested the recommendation and backtest come from the
-direct lane (see final_predictions).
+direct lane (see final_predictions), and the element-wise mean of the two
+lanes' driver projections is scored as a third, blended lineup (no fit of
+its own) — select --models blend to make the blend the recommendation.
 
 Driver history is keyed on the driver code (a mid-season substitution
 starts fresh), with a `rounds_before` experience feature for rookies, the
@@ -903,6 +905,21 @@ def predict_drivers(model: Any, features: pd.DataFrame, target_round: int,
     return rows.sort_values("pred_points", ascending=False).reset_index(drop=True)
 
 
+def blend_drivers(d_delta: pd.DataFrame, d_direct: pd.DataFrame) -> pd.DataFrame:
+    """The blended lane's driver predictions: the element-wise mean of the
+    delta lane's form-anchored projection and the direct lane's absolute one
+    (rounded like the lanes' own outputs). Both frames cover the same
+    entrants — the round's grid-known rows — so every driver has both
+    projections."""
+    direct_points = d_delta["driver"].map(d_direct.set_index("driver")["pred_points"])
+    blend = d_delta.copy()
+    blend["pred_points"] = np.round(common.blend_scores(
+        d_delta["pred_points"].to_numpy(dtype=float),
+        direct_points.to_numpy(dtype=float)), 2)
+    blend["actual_points"] = blend["fantasy_points"]
+    return blend.sort_values("pred_points", ascending=False).reset_index(drop=True)
+
+
 def predict_constructors_from_drivers(driver_preds: pd.DataFrame) -> pd.DataFrame:
     """Predict constructor fantasy points from the drivers' predicted points."""
     rows = []
@@ -988,20 +1005,46 @@ def backtest_records(features: pd.DataFrame, min_train_rounds: int = MIN_TRAIN_R
         dream_opt = optimize_team(actual_df, c_act_df, d_prices, c_prices, budget=budget, top_k=1)
         dream_act = dream_opt["optimal"]["actual_points"]
 
-        # Train model(s). With both lanes requested the direct model drives
-        # the backtest and the recommendation: with the cross-season pool
-        # the absolute-points lane measures better than the anchored delta
-        # lane (see final_predictions).
-        train_mode = "direct" if models in ("both", "direct") else "delta"
-        model, train_df, used, _ = train_model(features, target_round, mode=train_mode, profile=profile)
+        # Train the selected lane(s). With both lanes requested the direct
+        # model drives the backtest and the recommendation: with the
+        # cross-season pool the absolute-points lane measures better than
+        # the anchored delta lane (see final_predictions). Both lanes train
+        # under both/blend either way, and their average is scored as a
+        # third, blended lineup; models="blend" makes the blend the
+        # reported lane.
+        primary = ("blend" if models == "blend"
+                   else "direct" if models in ("both", "direct") else "delta")
+        train_df = None
+        d_delta = d_direct = None
+        if models in ("both", "direct", "blend"):
+            direct_model, direct_train, direct_used, _ = train_model(
+                features, target_round, mode="direct", profile=profile)
+            d_direct = predict_drivers(direct_model, features, target_round,
+                                       mode="direct", use_features=direct_used)
+            train_df = direct_train
+        if models in ("both", "delta", "blend"):
+            delta_model, delta_train, delta_used, _ = train_model(
+                features, target_round, mode="delta", profile=profile)
+            d_delta = predict_drivers(delta_model, features, target_round,
+                                      mode="delta", use_features=delta_used)
+            if train_df is None:
+                train_df = delta_train
 
-        d_pred = predict_drivers(model, features, target_round, mode=train_mode, use_features=used)
+        d_blend = None
+        if d_direct is not None and d_delta is not None:
+            d_blend = blend_drivers(d_delta, d_direct)
+        if primary == "blend":
+            d_pred = d_blend
+        elif primary == "direct":
+            d_pred = d_direct
+        else:
+            d_pred = d_delta
         c_pred = predict_constructors_from_drivers(d_pred)
 
         model_opt = optimize_team(d_pred, c_pred, d_prices, c_prices, budget=budget, top_k=1)
         model_act = model_opt["optimal"]["actual_points"]
 
-        # Prediction accuracy metrics on drivers
+        # Prediction accuracy metrics on drivers (the primary lane's)
         y_true = d_pred["actual_points"].to_numpy(dtype=float)
         y_pred = d_pred["pred_points"].to_numpy(dtype=float)
         valid = ~np.isnan(y_true) & ~np.isnan(y_pred)
@@ -1010,6 +1053,18 @@ def backtest_records(features: pd.DataFrame, min_train_rounds: int = MIN_TRAIN_R
 
         capture_pct = (model_act / dream_act * 100.0) if (pd.notna(model_act) and pd.notna(dream_act) and dream_act > 0) else np.nan
 
+        # The blended lineup's score, whenever both lanes trained (under
+        # models="blend" it is the primary lane's own score)
+        blend_pts = np.nan
+        if d_blend is not None:
+            if primary == "blend":
+                blend_pts = model_act
+            else:
+                c_blend = predict_constructors_from_drivers(d_blend)
+                blend_opt = optimize_team(d_blend, c_blend, d_prices, c_prices,
+                                          budget=budget, top_k=1)
+                blend_pts = blend_opt["optimal"]["actual_points"]
+
         records.append({
             "round": target_round,
             "event": event_name,
@@ -1017,6 +1072,7 @@ def backtest_records(features: pd.DataFrame, min_train_rounds: int = MIN_TRAIN_R
             "model_constructors": [c["name"] for c in model_opt["optimal"]["constructors"]],
             "drs": model_opt["optimal"]["drs"],
             "model_pts": model_act,
+            "blend_pts": blend_pts,
             "base_pts": base_act,
             "dream_pts": dream_act,
             "capture_pct": capture_pct,
@@ -1039,9 +1095,13 @@ def final_predictions(features: pd.DataFrame, target_round: int, profile: str = 
     backtests the absolute-points lane trained on the cross-season pool
     captures more of the dream team than the anchored delta lane, whose
     season-form anchor adds little once the pool already carries level
-    information. The delta model still trains and reports in parallel.
+    information. The delta model still trains and reports in parallel, and
+    the element-wise mean of the two lanes' driver projections is optimized
+    as a third, **blended** lineup (bundle keys "blend" / "c_blend" /
+    "blend_team"). models="blend" makes the blended lineup the
+    recommendation itself (both lanes still train underneath).
     """
-    if models not in ("both", "delta", "direct"):
+    if models not in ("both", "delta", "direct", "blend"):
         raise ValueError(f"unknown fantasy model selection: {models!r}")
     if year is None:
         year = int(features["year"].iloc[0]) if "year" in features.columns else datetime.now().year
@@ -1057,7 +1117,7 @@ def final_predictions(features: pd.DataFrame, target_round: int, profile: str = 
     train_df = None
     d_delta = c_delta = d_direct = c_direct = None
 
-    if models in ("both", "delta"):
+    if models in ("both", "delta", "blend"):
         delta_model, train_df, delta_features, delta_params = train_model(
             features, target_round, mode="delta", profile=profile
         )
@@ -1065,7 +1125,7 @@ def final_predictions(features: pd.DataFrame, target_round: int, profile: str = 
                                   mode="delta", use_features=delta_features)
         c_delta = predict_constructors_from_drivers(d_delta)
 
-    if models in ("both", "direct"):
+    if models in ("both", "direct", "blend"):
         direct_model, direct_train, direct_features, direct_params = train_model(
             features, target_round, mode="direct", profile=profile
         )
@@ -1075,13 +1135,30 @@ def final_predictions(features: pd.DataFrame, target_round: int, profile: str = 
                                    mode="direct", use_features=direct_features)
         c_direct = predict_constructors_from_drivers(d_direct)
 
-    # Primary chosen model: the direct lane drives the recommendation under
-    # both/direct (see the docstring); delta remains the explicit choice.
-    primary_d = d_direct if models in ("both", "direct") else d_delta
-    primary_c = c_direct if models in ("both", "direct") else c_delta
-    main_mode = "direct" if models in ("both", "direct") else "delta"
+    # The blended lane: the mean of both lanes' driver projections. Under
+    # models="blend" it IS the primary lane; under "both" it is optimized
+    # and reported in parallel.
+    d_blend = c_blend = None
+    blend_team = None
+    if d_delta is not None and d_direct is not None:
+        d_blend = blend_drivers(d_delta, d_direct)
+        c_blend = predict_constructors_from_drivers(d_blend)
+        blend_opt = optimize_team(d_blend, c_blend, d_prices, c_prices,
+                                  budget=budget, top_k=5)
+        blend_team = blend_opt
 
-    team_opt = optimize_team(primary_d, primary_c, d_prices, c_prices, budget=budget, top_k=5)
+    # Primary chosen model: the direct lane drives the recommendation under
+    # both/direct (see the docstring); the blend under "blend"; delta
+    # remains the explicit choice.
+    if models == "blend":
+        primary_d, primary_c, main_mode = d_blend, c_blend, "blend"
+    elif models in ("both", "direct"):
+        primary_d, primary_c, main_mode = d_direct, c_direct, "direct"
+    else:
+        primary_d, primary_c, main_mode = d_delta, c_delta, "delta"
+
+    team_opt = blend_team if models == "blend" else optimize_team(
+        primary_d, primary_c, d_prices, c_prices, budget=budget, top_k=5)
 
     # In post mode, also optimize the actual dream team
     actual_dream = None
@@ -1108,10 +1185,14 @@ def final_predictions(features: pd.DataFrame, target_round: int, profile: str = 
     return {
         "delta": d_delta,
         "direct": d_direct,
+        "blend": d_blend,
         "primary_drivers": primary_d,
         "primary_constructors": primary_c,
         "c_delta": c_delta,
         "c_direct": c_direct,
+        "c_blend": c_blend,
+        "blend_team": blend_team["optimal"] if blend_team else None,
+        "blend_alternatives": blend_team["alternatives"] if blend_team else None,
         "team_optimal": team_opt["optimal"],
         "alternatives": team_opt["alternatives"],
         "archetypes": team_opt["archetypes"],
@@ -1219,36 +1300,54 @@ def backtest_report(records: List[Dict[str, Any]], models: str = "both") -> None
         print("No rounds available for backtesting.")
         return
 
-    print("\n" + "=" * 78)
+    show_blend = models in ("both", "blend") and any(
+        pd.notna(r.get("blend_pts", np.nan)) for r in records)
+    width = 89 if show_blend else 78
+
+    print("\n" + "=" * width)
     print("FANTASY BACKTEST SUMMARY (Rolling Leave-One-Round-Out)")
-    print("=" * 78)
+    print("=" * width)
 
     model_tot = 0.0
     base_tot = 0.0
     dream_tot = 0.0
+    blend_tot = 0.0
 
     if common.VERBOSITY >= 1:
-        header = f"{'Rnd':<4} {'Event':<24} {'Model Pts':>10} {'Base Pts':>10} {'Dream Pts':>10} {'Capture%':>10} {'Cost':>7}"
+        blend_head = f"{'Blend Pts':>10} " if show_blend else ""
+        header = (f"{'Rnd':<4} {'Event':<24} {'Model Pts':>10} {blend_head}"
+                  f"{'Base Pts':>10} {'Dream Pts':>10} {'Capture%':>10} {'Cost':>7}")
         print(header)
-        print("-" * 78)
+        print("-" * width)
 
     for r in records:
         m_pts = r["model_pts"]
         b_pts = r["base_pts"]
         d_pts = r["dream_pts"]
+        bl_pts = r.get("blend_pts", np.nan)
         cap = f"{r['capture_pct']:.1f}%" if pd.notna(r["capture_pct"]) else "N/A"
         if common.VERBOSITY >= 1:
-            print(f"{r['round']:<4} {r['event'][:24]:<24} {m_pts:>10.1f} {b_pts:>10.1f} {d_pts:>10.1f} {cap:>10} ${r['budget_used']:>5.1f}M")
+            blend_cell = f"{bl_pts:>10.1f} " if show_blend else ""
+            print(f"{r['round']:<4} {r['event'][:24]:<24} {m_pts:>10.1f} {blend_cell}"
+                  f"{b_pts:>10.1f} {d_pts:>10.1f} {cap:>10} ${r['budget_used']:>5.1f}M")
 
         if pd.notna(m_pts): model_tot += m_pts
         if pd.notna(b_pts): base_tot += b_pts
         if pd.notna(d_pts): dream_tot += d_pts
+        if show_blend and pd.notna(bl_pts): blend_tot += bl_pts
 
     if common.VERBOSITY >= 1:
-        print("-" * 78)
+        print("-" * width)
     tot_cap = (model_tot / dream_tot * 100.0) if dream_tot > 0 else 0.0
-    print(f"{'TOTAL':<29} {model_tot:>10.1f} {base_tot:>10.1f} {dream_tot:>10.1f} {tot_cap:>9.1f}%")
-    print(f"\nNet advantage over naive baseline: {model_tot - base_tot:+.1f} fantasy points\n")
+    blend_total_cell = f"{blend_tot:>10.1f} " if show_blend else ""
+    print(f"{'TOTAL':<29} {model_tot:>10.1f} {blend_total_cell}"
+          f"{base_tot:>10.1f} {dream_tot:>10.1f} {tot_cap:>9.1f}%")
+    print(f"\nNet advantage over naive baseline: {model_tot - base_tot:+.1f} fantasy points")
+    if show_blend and dream_tot > 0:
+        blend_cap = (blend_tot / dream_tot * 100.0) if dream_tot > 0 else 0.0
+        print(f"Blended lineup total: {blend_tot:.1f} pts ({blend_cap:.1f}% of the dream-team ceiling)\n")
+    else:
+        print()
 
 
 def final_report(pred: Dict[str, Any], event_name: str, mode: str, target_round: int,
@@ -1259,6 +1358,8 @@ def final_report(pred: Dict[str, Any], event_name: str, mode: str, target_round:
     print(f"OPTIMAL F1 FANTASY TEAM: Round {target_round} - {event_name}")
     print(f"Budget Cap: ${budget:.1f}M  |  Total Spent: ${opt['cost']:.1f}M  |  Remaining: ${opt['remaining']:.1f}M")
     print(f"Projected Team Score: {opt['points']:.1f} pts  (DRS Booster: {opt['drs']} 2x)")
+    if pred.get("main_mode") == "blend":
+        print("Projections: blended model (element-wise mean of the direct and delta lanes)")
     print("=" * 78)
 
     print("\nSELECTED DRIVERS (5):")
@@ -1269,6 +1370,17 @@ def final_report(pred: Dict[str, Any], event_name: str, mode: str, target_round:
     print("\nSELECTED CONSTRUCTORS (2):")
     for c in opt["constructors"]:
         print(f"  • {c['name']:<24} : ${c['price']:>4.1f}M  |  {c['points']:>5.1f} pts  |  {c['ppm']:>4.2f} PPM")
+
+    blend_team = pred.get("blend_team")
+    if blend_team is not None and pred.get("main_mode") != "blend":
+        print("\n" + "-" * 78)
+        print("BLENDED-MODEL LINEUP (mean of the direct and delta projections):")
+        print(f"  Projected Score: {blend_team['points']:.1f} pts  |  "
+              f"Cost: ${blend_team['cost']:.1f}M  |  DRS Booster: {blend_team['drs']} 2x")
+        d_str = ", ".join(d["name"] for d in blend_team["drivers"])
+        c_str = ", ".join(c["name"] for c in blend_team["constructors"])
+        print(f"  Drivers: [{d_str}]")
+        print(f"  Constructors: [{c_str}]")
 
     if pred.get("actual_dream") is not None:
         act = pred["actual_dream"]
@@ -1302,7 +1414,12 @@ def main() -> None:
     parser.add_argument("--refresh", action="store_true", help="re-download season data")
     parser.add_argument("--min-train-rounds", type=int, default=MIN_TRAIN_ROUNDS, help="minimum training rounds before backtest")
     parser.add_argument("--model", choices=common.MODEL_PROFILES, default="fast", help="model profile (fast or optimized)")
-    parser.add_argument("--models", choices=("both", "delta", "direct"), default="both", help="which model(s) to train")
+    parser.add_argument("--models", choices=("both", "delta", "direct", "blend"), default="both",
+                        help="which model(s) to train and report: both (default — the "
+                             "direct lane drives the recommendation and the blend of "
+                             "both lanes is reported in parallel), delta, direct, or "
+                             "blend — the blended lineup (mean of both lanes' driver "
+                             "projections) drives the recommendation")
     common.add_model_cache_args(parser)
     common.add_verbosity_args(parser)
 

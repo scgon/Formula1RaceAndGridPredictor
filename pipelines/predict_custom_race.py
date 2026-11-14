@@ -24,7 +24,9 @@ The rules that keep the prediction honest:
 Two models are trained, mirroring the race pipeline: the **gain** model
 predicts the positions gained relative to the grid (the custom grid is the
 anchor) and the **direct** model predicts the absolute finishing position.
-The grid order itself is the baseline.
+Their raw projections are also averaged into a third, blended prediction (no
+fit of its own — see the race pipeline's blend_frames). The grid order itself
+is the baseline.
 
 Nothing is downloaded: the pipeline works on the bundled season CSVs.
 """
@@ -302,9 +304,10 @@ def custom_predictions(features, season, target_round, qualifying_order,
     `qualifying_order` (driver codes in P1 order).
 
     Returns the same bundle shape as the race pipeline's final_predictions:
-    the predicted frames (gain / direct), the models, the training set, the
-    feature lists actually used and the tuned hyperparameters. Prints one
-    live progress line per trained model (streamed into the web app's log).
+    the predicted frames (gain / direct, plus their blend under the default
+    both-lanes run), the models, the training set, the feature lists
+    actually used and the tuned hyperparameters. Prints one live progress
+    line per trained model (streamed into the web app's log).
     """
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     frame = custom_features(features, season, target_round, qualifying_order)
@@ -327,6 +330,13 @@ def custom_predictions(features, season, target_round, qualifying_order,
                        "direct_params": direct_params})
         if models == "both":
             gain["direct_pos"] = gain["driver"].map(direct.set_index("driver")["pred_pos"]).astype(int)
+    if "gain" in bundle and "direct" in bundle and models in ("both", "blend"):
+        blend = blend_frames(bundle["gain"], bundle["direct"])
+        if models == "both":
+            bundle["gain"]["blend_pos"] = (bundle["gain"]["driver"]
+                                           .map(blend.set_index("driver")["pred_pos"])
+                                           .to_numpy())
+        bundle["blend"] = blend
     return bundle
 
 
@@ -347,6 +357,39 @@ def importance_frame(bundle, mode="gain"):
 # ---------------------------------------------------------------------------
 # backtest
 # ---------------------------------------------------------------------------
+
+def blend_frames(gain, direct):
+    """The blended lane's prediction frame: the element-wise mean of the gain
+    lane's grid-anchored projected finish and the direct lane's absolute one,
+    re-ranked into finishing positions (the race pipeline's blend, on this
+    pipeline's frames). Both frames cover the same drivers — every entrant of
+    the round."""
+    direct_finish = gain["driver"].map(direct.set_index("driver")["pred_finish"])
+    blend = gain.copy()
+    blend["pred_finish"] = common.blend_scores(gain["pred_finish"].to_numpy(dtype=float),
+                                               direct_finish.to_numpy(dtype=float))
+    blend["pred_pos"] = blend["pred_finish"].rank(method="first").astype(int)
+    return blend.sort_values("pred_pos").reset_index(drop=True)
+
+
+def blend_record(rec, gain, direct, gain_train, direct_train, actual_top3,
+                 actual_top3_order, winner):
+    """Add the blended lane's metrics to one backtest record."""
+    blend = blend_frames(gain, direct)
+    blend_top3 = list(blend.head(3)["driver"])
+    scored = blend[blend["finish"].notna()]
+    rec.update({
+        "blend_mae": float((scored["pred_pos"] - scored["finish"]).abs().mean()),
+        "blend_podium": len(actual_top3 & set(blend_top3)),
+        "blend_winner": 1 if blend_top3[0] == winner else 0,
+        "blend_corr": common.rank_corr(scored["pred_pos"], scored["finish"]),
+        "blend_points": race.podium_points(blend_top3, actual_top3_order),
+        "blend_top1": blend_top3[0],
+        "blend_train_rounds": int(len(set(map(tuple, gain_train[["season", "round"]].drop_duplicates().to_numpy()))
+                                      & set(map(tuple, direct_train[["season", "round"]].drop_duplicates().to_numpy())))),
+    })
+    return rec
+
 
 def backtest_records(features, season, min_train_rounds=MIN_TRAIN_ROUNDS,
                      profile="fast", models="both"):
@@ -419,6 +462,9 @@ def backtest_records(features, season, min_train_rounds=MIN_TRAIN_ROUNDS,
                 "direct_top1": direct_top3[0],
                 "direct_train_rounds": int(direct_train[["season", "round"]].drop_duplicates().shape[0]),
             })
+        if gain is not None and direct is not None:
+            rec = blend_record(rec, gain, direct, gain_train, direct_train,
+                               actual_top3, actual_top3_order, winner)
         rec.update({
             "grid_mae": float((scored["grid"].rank(method="first") - scored["finish"]).abs().mean()),
             "grid_podium": len(actual_top3 & set(scored.nsmallest(3, "grid")["driver"])),
@@ -433,10 +479,14 @@ def backtest_records(features, season, min_train_rounds=MIN_TRAIN_ROUNDS,
             detail += " / "
         if direct is not None:
             detail += f"direct {rec['direct_mae']:.1f}"
+        if "blend_mae" in rec:
+            if detail:
+                detail += " / "
+            detail += f"blend {rec['blend_mae']:.1f}"
         podium = "/".join(str(rec[k]) for k in
-                          ("gain_podium", "direct_podium") if k in rec)
+                          ("gain_podium", "direct_podium", "blend_podium") if k in rec)
         winner_cells = "/".join("hit" if rec[k] else "-" for k in
-                                ("gain_winner", "direct_winner") if k in rec)
+                                ("gain_winner", "direct_winner", "blend_winner") if k in rec)
         common.vprint(2, f"  round {r:>2} result: {detail} / grid {rec['grid_mae']:.1f} "
                       f"| podium {podium} | winner {winner_cells}")
     return records
@@ -446,6 +496,7 @@ def backtest_report(records, models="both"):
     """Print the rolling backtest the way the race pipeline does."""
     show_gain = models in ("both", "gain")
     show_direct = models in ("both", "direct")
+    show_blend = models in ("both", "blend")
     if show_gain and show_direct:
         print("\n=== Rolling backtest: gain model (finish - grid) vs direct model (absolute finish) ===")
     else:
@@ -456,6 +507,8 @@ def backtest_report(records, models="both"):
             header += f" {'gain':>5}"
         if show_direct:
             header += f" {'direct':>6}"
+        if show_blend:
+            header += f" {'blend':>6}"
         header += f" {'grid':>5} {'podium':>8} {'winner':>8}"
         print(header)
         for rec in records:
@@ -464,9 +517,12 @@ def backtest_report(records, models="both"):
                 line += f" {rec['gain_mae']:>5.1f}"
             if show_direct:
                 line += f" {rec['direct_mae']:>6.1f}"
-            podium = "/".join(str(rec[k]) for k in ("gain_podium", "direct_podium") if k in rec)
+            if show_blend:
+                line += f" {rec['blend_mae']:>6.1f}"
+            podium = "/".join(str(rec[k]) for k in
+                              ("gain_podium", "direct_podium", "blend_podium") if k in rec)
             winner = "/".join("hit" if rec[k] else "-" for k in
-                              ("gain_winner", "direct_winner") if k in rec)
+                              ("gain_winner", "direct_winner", "blend_winner") if k in rec)
             line += f" {rec['grid_mae']:>5.1f} {podium:>8} {winner:>8}"
             print(line)
     if not records:
@@ -479,6 +535,8 @@ def backtest_report(records, models="both"):
         header += f" {'gain':>7}"
     if show_direct:
         header += f" {'direct':>8}"
+    if show_blend:
+        header += f" {'blend':>7}"
     header += f" {'grid-only':>9}"
     print(header)
     line = f"{'position MAE':<28}"
@@ -486,6 +544,8 @@ def backtest_report(records, models="both"):
         line += f"{np.mean([x['gain_mae'] for x in records]):>7.2f}"
     if show_direct:
         line += f"{np.mean([x['direct_mae'] for x in records]):>8.2f}"
+    if show_blend:
+        line += f"{np.mean([x['blend_mae'] for x in records]):>7.2f}"
     line += f"{np.mean([x['grid_mae'] for x in records]):>9.2f}"
     print(line)
     line = f"{'podium hit rate':<28}"
@@ -493,6 +553,8 @@ def backtest_report(records, models="both"):
         line += f"{100 * sum(x['gain_podium'] for x in records) / (3 * n):>6.0f}%"
     if show_direct:
         line += f"{100 * sum(x['direct_podium'] for x in records) / (3 * n):>7.0f}%"
+    if show_blend:
+        line += f"{100 * sum(x['blend_podium'] for x in records) / (3 * n):>6.0f}%"
     line += f"{100 * sum(x['grid_podium'] for x in records) / (3 * n):>8.0f}%"
     print(line)
     line = f"{'winner hit rate':<28}"
@@ -500,6 +562,8 @@ def backtest_report(records, models="both"):
         line += f"{100 * sum(x['gain_winner'] for x in records) / n:>6.0f}%"
     if show_direct:
         line += f"{100 * sum(x['direct_winner'] for x in records) / n:>7.0f}%"
+    if show_blend:
+        line += f"{100 * sum(x['blend_winner'] for x in records) / n:>6.0f}%"
     line += f"{100 * sum(x['grid_winner'] for x in records) / n:>8.0f}%"
     print(line)
     line = f"{'rank correlation':<28}"
@@ -507,6 +571,8 @@ def backtest_report(records, models="both"):
         line += f"{np.nanmean([x['gain_corr'] for x in records]):>7.2f}"
     if show_direct:
         line += f"{np.nanmean([x['direct_corr'] for x in records]):>8.2f}"
+    if show_blend:
+        line += f"{np.nanmean([x['blend_corr'] for x in records]):>7.2f}"
     print(line)
 
 
@@ -573,16 +639,21 @@ def main(argv=None):
     bundle = custom_predictions(features, season, target, order, args.model)
     gain = bundle["gain"]
     direct = bundle.get("direct")
+    blend = bundle.get("blend")
     print(f"\n=== Custom race: {season} {circuit} (round {target}) ===")
     header = f"{'grid':>4} {'gain':>5}"
     if direct is not None:
         header += f" {'direct':>6}"
+    if blend is not None:
+        header += f" {'blend':>6}"
     header += f"  {'driver':<4} {'team':<20}"
     print(header)
     for _, row in gain.iterrows():
         line = f"{int(row['grid']):>4} {'P' + str(row['pred_pos']):>5}"
         if direct is not None:
             line += f" {'P' + str(row['direct_pos']):>6}"
+        if blend is not None:
+            line += f" {'P' + str(row['blend_pos']):>6}"
         line += f"  {row['driver']:<4} {row['team']:<20}"
         print(line)
     if direct is not None:
@@ -590,6 +661,8 @@ def main(argv=None):
         print(f"Predicted podium (direct model) : {' '.join(direct.head(3)['driver'])}")
     else:
         print(f"\nPredicted podium (gain model)   : {' '.join(gain.head(3)['driver'])}")
+    if blend is not None:
+        print(f"Predicted podium (blend model)  : {' '.join(blend.head(3)['driver'])}")
     if args.model == "optimized":
         untuned = "fast defaults (no clearly better combination found)"
         print(f"\nTuned hyperparameters (gain model)   : "

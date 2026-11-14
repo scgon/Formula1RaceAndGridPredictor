@@ -151,6 +151,17 @@ def test_recency_sample_weights_default_half_life_is_a_constant():
 # --- tuning and importance -------------------------------------------------------
 
 
+def test_blend_scores_is_the_nan_aware_mean():
+    """blend_scores averages two lanes' projections element-wise; a missing
+    value in one lane keeps the other lane's value (the blend never loses an
+    entrant one lane can still project)."""
+    blended = f1_common.blend_scores([2.0, 4.0, 6.0], [4.0, 4.0, np.nan])
+    assert blended[0] == pytest.approx(3.0)
+    assert blended[1] == pytest.approx(4.0)
+    assert blended[2] == pytest.approx(6.0)  # the direct lane had no value
+    assert np.isnan(f1_common.blend_scores([np.nan], [np.nan])[0])
+
+
 def test_make_model_profiles():
     model = f1_common.make_model(categorical_features=[3])
     assert isinstance(model, HistGradientBoostingRegressor)
