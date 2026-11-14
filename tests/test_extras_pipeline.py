@@ -185,6 +185,112 @@ def test_train_model_rejects_single_class_training_sets():
         predict_extras.train_model(features, 4, "pole")
 
 
+def test_feature_specs_carry_the_shared_feature_blocks():
+    """Every milestone's feature list includes the teammate head-to-head,
+    the rookie experience counter and the circuit-type categorical (the
+    race-only h2h stays out of the day-before-quali information sets)."""
+    for name in ("winner", "podium", "first_dnf", "fastest_lap", "champion"):
+        spec = predict_extras.TARGETS[name]["features"]
+        assert "h2h_race_season" in spec and "h2h_quali_season" in spec, name
+        assert "rounds_before" in spec and "circuit_type_id" in spec, name
+    for name in ("pole", "sprint_pole", "sprint_win"):
+        spec = predict_extras.TARGETS[name]["features"]
+        assert "h2h_race_season" not in spec  # day-before-quali information set
+        assert "h2h_quali_season" in spec and "rounds_before" in spec, name
+
+
+def test_build_features_teammate_h2h_and_experience():
+    rows = []
+    for rnd in (1, 2):
+        for i, driver in enumerate(["A", "B"]):
+            rows.append({"round": rnd, "event": "Monaco Grand Prix",
+                         "driver_number": str(i + 1), "driver": driver,
+                         "team": "Team X", "quali_pos": float(i + 1),
+                         "quali_delta": 0.1 * i,
+                         "fp12_best_delta": 0.2 * i,
+                         "fp12_race_pace_delta": 0.3 * i,
+                         "sprint_quali_pos": np.nan,
+                         "sprint_finish": np.nan,
+                         "sprint_gain": np.nan,
+                         "finish": float(i + 1), "points": 25.0 - 7 * i,
+                         "status": "Finished", "pole": int(i == 0),
+                         "winner": int(i == 0), "dnf": 0, "first_dnf": 0,
+                         "fastest_lap": 0})
+    features = predict_extras.build_features(pd.DataFrame(rows))
+    by_rd = features.set_index(["round", "driver"])
+    assert np.isnan(by_rd.loc[(1, "A"), "h2h_race_season"])
+    # round 2's h2h sees round 1 only: mate finish 2 - own 1 = +1 for A
+    assert by_rd.loc[(2, "A"), "h2h_race_season"] == pytest.approx(1.0)
+    assert by_rd.loc[(2, "B"), "h2h_race_season"] == pytest.approx(-1.0)
+    assert by_rd.loc[(1, "A"), "rounds_before"] == 0.0
+    assert by_rd.loc[(2, "A"), "rounds_before"] == 1.0
+    assert (features["circuit_type_id"] ==
+            predict_extras.common.CIRCUIT_TYPE_IDS["street"]).all()
+
+
+def test_champion_pool_and_target_frames_agree_on_circuit_ids(tmp_path, monkeypatch):
+    """The champion model trains on history frames and predicts on the
+    target frame — its categorical circuit encoding must be identical in
+    both (fixed CIRCUIT_TYPE_IDS, not per-frame factorized codes)."""
+    monkeypatch.setattr(predict_extras.common, "DATA_DIR", tmp_path)
+    _race_season_raw(2022, champion="AAA", rounds=3).to_csv(
+        tmp_path / "season_2022.csv", index=False)
+    pool = predict_extras.champion_history(2024)
+    target = predict_extras.build_features(
+        predict_extras._champion_history_frame(_race_season_raw(2024, champion="BBB", rounds=3)))
+    ids = predict_extras.common.CIRCUIT_TYPE_IDS
+    assert set(pool["circuit_type_id"].unique()) <= set(ids.values())
+    assert set(target["circuit_type_id"].unique()) <= set(ids.values())
+    # the same event maps to the same id in both frames
+    pool_ids = pool.drop_duplicates("event").set_index("event")["circuit_type_id"]
+    target_ids = target.drop_duplicates("event").set_index("event")["circuit_type_id"]
+    for event in set(pool_ids.index) & set(target_ids.index):
+        assert pool_ids[event] == target_ids[event]
+
+
+def test_train_model_weights_recent_rounds_higher(monkeypatch, tmp_path):
+    monkeypatch.setattr(predict_extras.common, "MODEL_CACHE_DIR", tmp_path / "models")
+    features = _milestone_features()
+    captured = {}
+    real = predict_extras.common.train_or_load
+
+    def _spy(tag, X, target, rounds, **kwargs):
+        captured["weights"] = kwargs.get("sample_weight")
+        return real(tag, X, target, rounds, **kwargs)
+
+    monkeypatch.setattr(predict_extras.common, "train_or_load", _spy)
+    predict_extras.train_model(features, 4, "pole")
+    weights = captured["weights"]
+    assert weights is not None
+    assert weights.max() == pytest.approx(1.0)
+    assert np.all(np.diff(weights) >= -1e-12)
+
+
+def test_champion_model_weights_pool_rounds_season_unique(monkeypatch, tmp_path):
+    """The champion model's recency decay spans the cross-season pool with
+    season-unique round keys (bare round numbers repeat across seasons)."""
+    monkeypatch.setattr(predict_extras.common, "MODEL_CACHE_DIR", tmp_path / "models")
+    pool = _champion_pool()
+    target = predict_extras.add_championship_columns(_title_features(), 2024, 3,
+                                                      complete=True)
+    captured = {}
+    real = predict_extras.common.train_or_load
+
+    def _spy(tag, X, target_y, rounds, **kwargs):
+        captured["weights"] = kwargs.get("sample_weight")
+        return real(tag, X, target_y, rounds, **kwargs)
+
+    monkeypatch.setattr(predict_extras.common, "train_or_load", _spy)
+    predict_extras.train_model(target, 2, "champion", history=pool)
+    weights = captured["weights"]
+    assert weights is not None and len(weights) == len(pool)
+    # the most recent pool season outweighs the earlier one
+    seasons = pool["season"].to_numpy()
+    newest = weights[seasons == seasons.max()]
+    oldest = weights[seasons == seasons.min()]
+    assert newest.min() > oldest.max()
+
+
 # --- championship model ------------------------------------------------------
 
 # The race-CSV schema predict_race.py writes (what champion_history reads).

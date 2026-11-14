@@ -411,3 +411,54 @@ def test_history_pool_and_round_keys(monkeypatch, tmp_path):
     # and a pool restricted to specific seasons only reads those
     monkeypatch.setattr(predict_fantasy, "HISTORY_POOL_SEASONS", (2023,))
     assert set(predict_fantasy.history_pool(2024)["year"].unique()) == {2023}
+
+
+def test_build_features_teammate_h2h_experience_and_circuit():
+    """The teammate head-to-head is the rolling margin against whoever
+    shared the garage that round (shifted), the experience counter grows
+    with completed rounds, and the circuit type comes from the event name."""
+    raw = _synthetic_season(rounds=3, per_round=4,
+                            teams=lambda i, rnd: "Team 1" if i < 2 else "Team 2")
+    raw["event"] = "Monaco Grand Prix"
+    features = predict_fantasy.build_features(raw, year=2024)
+    by_rd = features.set_index(["round", "driver"])
+    assert np.isnan(by_rd.loc[(1, "D1"), "h2h_race_season"])
+    # round 2's h2h sees round 1 only
+    mate = by_rd.loc[(1, "D2"), "finish"]
+    own = by_rd.loc[(1, "D1"), "finish"]
+    assert by_rd.loc[(2, "D1"), "h2h_race_season"] == pytest.approx(mate - own)
+    assert by_rd.loc[(2, "D2"), "h2h_race_season"] == pytest.approx(own - mate)
+    assert by_rd.loc[(1, "D1"), "rounds_before"] == 0.0
+    assert by_rd.loc[(3, "D1"), "rounds_before"] == 2.0
+    assert (features["circuit_type_id"] ==
+            f1_common.CIRCUIT_TYPE_IDS["street"]).all()
+
+
+def test_build_features_handles_mid_season_driver_swaps():
+    """A car number driven by two drivers splits its history at the swap:
+    the newcomer's fantasy form starts empty instead of inheriting the
+    seat's previous occupant's."""
+    raw = _synthetic_season(rounds=3, per_round=4)
+    raw.loc[(raw["round"] >= 2) & (raw["driver_number"] == "1"), "driver"] = "SUB"
+    features = predict_fantasy.build_features(raw, year=2024)
+    sub_r2 = features[(features["round"] == 2) & (features["driver"] == "SUB")].iloc[0]
+    assert np.isnan(sub_r2["driver_fantasy_last"])
+    assert sub_r2["rounds_before"] == 0.0
+
+
+def test_train_model_weights_recent_rounds_higher(monkeypatch, tmp_path):
+    monkeypatch.setattr(f1_common, "MODEL_CACHE_DIR", tmp_path / "models")
+    features = predict_fantasy.build_features(_synthetic_season(rounds=4), year=2024)
+    captured = {}
+    real = f1_common.train_or_load
+
+    def _spy(tag, X, target, rounds, **kwargs):
+        captured["weights"] = kwargs.get("sample_weight")
+        return real(tag, X, target, rounds, **kwargs)
+
+    monkeypatch.setattr(f1_common, "train_or_load", _spy)
+    predict_fantasy.train_model(features, target_round=4, mode="direct")
+    weights = captured["weights"]
+    assert weights is not None
+    assert weights.max() == pytest.approx(1.0)
+    assert np.all(np.diff(weights) >= -1e-12)

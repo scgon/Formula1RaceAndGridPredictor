@@ -5,6 +5,13 @@ qualifying, FP3 and the sprint race when those sessions have already
 happened — they are never mandatory, so predictions work the day before
 qualifying too (relying on Friday practice and historical form there).
 Shared machinery lives in f1_common.py.
+
+Driver history is keyed on the driver code (a mid-season substitution starts
+fresh), with a `rounds_before` experience feature for rookies, a rolling
+teammate head-to-head (h2h_quali_season: the quali margin against whoever
+shared the garage that round), a circuit-type categorical (street / power /
+technical / balanced) and recency-weighted training fits (recent rounds
+count more).
 """
 
 import argparse
@@ -49,6 +56,9 @@ FEATURES = [
     "team_quali_form_season",
     "driver_points_before",
     "team_points_before",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -248,7 +258,10 @@ def build_features(data):
     df["team_fp3_race_pace_delta"] = df.groupby(["round", "team"], sort=False)["fp3_race_pace_delta"].transform("mean")
     df["team_quali_mean"] = df.groupby(["round", "team"], sort=False)["quali_pos"].transform("mean")
     df["team_points"] = df.groupby(["round", "team"], sort=False)["points"].transform("sum")
-    by_driver = df.groupby("driver_number", sort=False)
+    # driver history is keyed on the three-letter code, not the car number:
+    # a mid-season substitution must start with its own (empty) history, not
+    # inherit the seat's previous occupant's form
+    by_driver = df.groupby("driver", sort=False)
     df["quali_pos_last"] = by_driver["quali_pos"].transform(lambda s: s.shift(1))
     df["quali_form_3"] = by_driver["quali_pos"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
     df["quali_form_season"] = by_driver["quali_pos"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
@@ -256,6 +269,16 @@ def build_features(data):
     df["team_quali_form_3"] = by_driver["team_quali_mean"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
     df["team_quali_form_season"] = by_driver["team_quali_mean"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
     df["team_points_before"] = by_driver["team_points"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
+    # rolling teammate head-to-head: the quali-position margin against
+    # whoever shared the garage that round (positive = ahead), averaged
+    # over the rounds before this one (NaN until both members of a pairing
+    # have a quali classification)
+    df["h2h_quali_round"] = common.teammate_value(df, "quali_pos") - df["quali_pos"]
+    df["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # rookie / driver-change handling: rounds completed before this one
+    df["rounds_before"] = by_driver.cumcount().astype(float)
+    df["circuit_type_id"] = df["event"].map(common.circuit_type_id)
     return df
 
 
@@ -279,9 +302,10 @@ def train_model(features, target_round, mode="anchor", profile="fast"):
     With profile="optimized" the hyperparameters come from a CV-MAE search
     over the training set (None when nothing clearly beat the fast defaults,
     in which case the model falls back to the fast profile's fixed values).
-    Every fit goes through f1_common.train_or_load, which reuses an
-    identical previously fitted model (f1_common's fitted-model cache)
-    instead of retraining.
+    Training rows are weighted by recency (recent rounds count more); every
+    fit goes through f1_common.train_or_load, which reuses an identical
+    previously fitted model (f1_common's fitted-model cache) instead of
+    retraining.
     """
     if mode == "anchor":
         train = features[
@@ -300,10 +324,12 @@ def train_model(features, target_round, mode="anchor", profile="fast"):
         raise ValueError(f"no training data before round {target_round}")
     used = usable_features(train)
     X = train[used].to_numpy(dtype=float)
-    categorical = [used.index("team_id")] if "team_id" in used else None
+    categorical = [used.index(name) for name in ("team_id", "circuit_type_id")
+                   if name in used] or None
     model, tuned = common.train_or_load(
         f"grid:{mode}", X, target, train["round"].to_numpy(),
-        profile=profile, categorical_features=categorical)
+        profile=profile, categorical_features=categorical,
+        sample_weight=common.recency_sample_weights(train["round"].to_numpy()))
     return model, train, used, tuned
 
 

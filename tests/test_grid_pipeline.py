@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import f1_common
 import predict_grid
 
 
@@ -38,6 +39,7 @@ def _features_frame(rounds=4, per_round=10, seed=5):
 def test_build_features_shifts_quali_history():
     raw = pd.DataFrame({
         "round": [1, 1, 2, 2],
+        "event": ["Round 1", "Round 1", "Round 2", "Round 2"],
         "driver_number": ["1", "2", "1", "2"],
         "driver": ["A", "B", "A", "B"],
         "team": ["Team A", "Team A", "Team A", "Team A"],
@@ -108,3 +110,51 @@ def test_train_model_requires_training_data():
     features = _features_frame(rounds=4)
     with pytest.raises(ValueError):
         predict_grid.train_model(features, target_round=1)
+
+
+def test_build_features_teammate_h2h_and_experience():
+    """The quali head-to-head is the rolling margin against whoever shared
+    the garage that round, shifted so the round never sees itself; a
+    debutant carries zero rounds of experience."""
+    raw = pd.DataFrame({
+        "round": [1, 1, 2, 2],
+        "event": ["Monaco Grand Prix"] * 4,
+        "driver_number": ["1", "2", "1", "2"],
+        "driver": ["A", "B", "A", "B"],
+        "team": ["Team A", "Team A", "Team A", "Team A"],
+        "quali_pos": [1.0, 2.0, 3.0, 4.0],
+        "quali_delta": [0.0, 0.1, 0.2, 0.3],
+        "points": [25.0, 18.0, 25.0, 18.0],
+        "fp_best_delta": [0.1, 0.2, 0.3, 0.4],
+        "fp_race_pace_delta": [0.5, 0.6, 0.7, 0.8],
+        "fp3_best_delta": [np.nan] * 4,
+        "fp3_race_pace_delta": [np.nan] * 4,
+    })
+    features = predict_grid.build_features(raw)
+    by_rd = features.set_index(["round", "driver"])
+    assert np.isnan(by_rd.loc[(1, "A"), "h2h_quali_season"])
+    # round 2's h2h sees round 1 only: mate quali_pos 2 - own 1 = +1 for A
+    assert by_rd.loc[(2, "A"), "h2h_quali_season"] == pytest.approx(1.0)
+    assert by_rd.loc[(2, "B"), "h2h_quali_season"] == pytest.approx(-1.0)
+    assert by_rd.loc[(1, "A"), "rounds_before"] == 0.0
+    assert by_rd.loc[(2, "A"), "rounds_before"] == 1.0
+    assert (features["circuit_type_id"] ==
+            f1_common.CIRCUIT_TYPE_IDS["street"]).all()
+
+
+def test_train_model_weights_recent_rounds_higher(monkeypatch, tmp_path):
+    monkeypatch.setattr(f1_common, "MODEL_CACHE_DIR", tmp_path / "models")
+    features = _features_frame(rounds=4)
+    captured = {}
+    real = f1_common.train_or_load
+
+    def _spy(tag, X, target, rounds, **kwargs):
+        captured["weights"] = kwargs.get("sample_weight")
+        return real(tag, X, target, rounds, **kwargs)
+
+    monkeypatch.setattr(f1_common, "train_or_load", _spy)
+    predict_grid.train_model(features, target_round=4, mode="direct")
+    weights = captured["weights"]
+    assert weights is not None
+    assert weights.max() == pytest.approx(1.0)
+    assert np.all(np.diff(weights) >= -1e-12)

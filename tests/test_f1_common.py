@@ -75,6 +75,82 @@ def test_rank_corr():
     assert np.isnan(f1_common.rank_corr([5, 5, 5], [1, 2, 3]))
 
 
+# --- circuit types -------------------------------------------------------------
+
+def test_normalise_event_folds_era_aliases():
+    assert f1_common.normalise_event("Mexico City Grand Prix") == "mexico city"
+    assert f1_common.normalise_event("Mexican Grand Prix") == "mexico city"
+    assert f1_common.normalise_event("São Paulo Grand Prix") == "sao paulo"
+    assert f1_common.normalise_event("70th Anniversary Grand Prix") == "british"
+
+
+def test_circuit_type_ids_are_fixed_per_venue():
+    street = f1_common.CIRCUIT_TYPE_IDS["street"]
+    power = f1_common.CIRCUIT_TYPE_IDS["power"]
+    technical = f1_common.CIRCUIT_TYPE_IDS["technical"]
+    balanced = f1_common.CIRCUIT_TYPE_IDS["balanced"]
+    assert f1_common.circuit_type_id("Monaco Grand Prix") == street
+    assert f1_common.circuit_type_id("Italian Grand Prix") == power
+    assert f1_common.circuit_type_id("Hungarian Grand Prix") == technical
+    assert f1_common.circuit_type_id("British Grand Prix") == balanced
+    # era aliases resolve to the same venue
+    assert f1_common.circuit_type_id("Styrian Grand Prix") == \
+        f1_common.circuit_type_id("Austrian Grand Prix")
+    # an unknown (or future) event keeps the balanced default instead of NaN
+    assert f1_common.circuit_type_id("Madrid Grand Prix") == balanced
+
+
+# --- teammate head-to-head -------------------------------------------------------
+
+def test_teammate_value_exchanges_within_two_driver_pairs():
+    df = pd.DataFrame({
+        "round": [1, 1, 2, 2, 3],
+        "team": ["T", "T", "T", "T", "T"],
+        "finish": [1.0, 2.0, 3.0, 4.0, 5.0],
+    })
+    mate = f1_common.teammate_value(df, "finish")
+    assert mate.iloc[:4].tolist() == [2.0, 1.0, 4.0, 3.0]
+    assert np.isnan(mate.iloc[4])  # a solo entry has no teammate
+
+
+def test_teammate_value_keys_scoped_across_seasons():
+    df = pd.DataFrame({
+        "season": [2024, 2024, 2025, 2025],
+        "round": [1, 1, 1, 1],
+        "team": ["T", "T", "T", "T"],
+        "finish": [1.0, 2.0, 3.0, 4.0],
+    })
+    mate = f1_common.teammate_value(df, "finish", keys=("season", "round"))
+    assert list(mate) == [2.0, 1.0, 4.0, 3.0]
+
+
+# --- recency weighting -----------------------------------------------------------
+
+def test_recency_sample_weights_decay_by_round_distance():
+    rounds = np.array([1, 1, 2, 2, 3])
+    weights = f1_common.recency_sample_weights(rounds, half_life=1.0)
+    # same round -> same weight; the newest round weighs 1.0 and each
+    # distinct round of age halves it
+    assert weights[0] == weights[1] == pytest.approx(0.25)
+    assert weights[2] == pytest.approx(0.5)
+    assert weights[4] == pytest.approx(1.0)
+    assert np.all(np.diff(weights) >= -1e-12)  # non-decreasing along rounds
+
+
+def test_recency_sample_weights_single_round_is_all_ones():
+    assert np.allclose(f1_common.recency_sample_weights(np.full(5, 7)), 1.0)
+
+
+def test_recency_sample_weights_default_half_life_is_a_constant():
+    rounds = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    assert f1_common.recency_sample_weights(rounds)[-1] == pytest.approx(1.0)
+    assert f1_common.recency_sample_weights(rounds)[0] == pytest.approx(
+        0.5 ** (10 / f1_common.RECENCY_HALF_LIFE_ROUNDS))
+
+
+# --- tuning and importance -------------------------------------------------------
+
+
 def test_make_model_profiles():
     model = f1_common.make_model(categorical_features=[3])
     assert isinstance(model, HistGradientBoostingRegressor)
@@ -316,6 +392,41 @@ def test_train_or_load_optimized_profile_skips_the_tuner_on_a_hit(monkeypatch, t
     assert len(calls) == 1  # the hyperparameter search is skipped on a hit
     assert second_tuned == first_tuned
     assert np.allclose(first_model.predict(X), second_model.predict(X))
+
+
+def test_train_or_load_sample_weight_changes_key_and_reaches_the_fit(monkeypatch, tmp_path):
+    """Recency weights are part of the fitted-model cache key (different
+    weights -> a different entry) and are handed to the estimator fit."""
+    monkeypatch.setattr(f1_common, "MODEL_CACHE_DIR", tmp_path / "models")
+    X, y, rounds = _synthetic_training_set(rounds=4)
+    weights = np.linspace(0.5, 1.0, len(y))
+
+    received = []
+    original = HistGradientBoostingRegressor.fit
+
+    def _recording_fit(self, X, y, sample_weight=None):
+        received.append(sample_weight)
+        return original(self, X, y, sample_weight=sample_weight)
+
+    monkeypatch.setattr(HistGradientBoostingRegressor, "fit", _recording_fit)
+    f1_common.train_or_load("race:gain", X, y, rounds, sample_weight=weights)
+    f1_common.train_or_load("race:gain", X, y, rounds, sample_weight=weights)
+    assert len(received) == 1  # second identical call served from the cache
+    assert np.allclose(received[0], weights)
+    f1_common.train_or_load("race:gain", X, y, rounds, sample_weight=weights * 2)
+    assert len(received) == 2  # different weights -> different key -> refit
+    assert len(list((tmp_path / "models").glob("*.joblib"))) == 2
+
+
+def test_tune_hyperparameters_accepts_sample_weights():
+    X, y, rounds = _synthetic_training_set(rounds=4, seed=3)
+    weights = f1_common.recency_sample_weights(rounds)
+    first = f1_common.tune_hyperparameters(X, y, rounds, n_iter=3,
+                                           sample_weight=weights)
+    second = f1_common.tune_hyperparameters(X, y, rounds, n_iter=3,
+                                            sample_weight=weights)
+    assert first == second
+    assert first is None or set(first) == set(f1_common.TUNED_SEARCH_SPACE)
 
 
 def test_train_or_load_survives_a_corrupt_cache_entry(monkeypatch, tmp_path):

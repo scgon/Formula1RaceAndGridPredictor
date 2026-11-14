@@ -24,6 +24,16 @@ derived from the stored sprint finishing positions (2021 awarded 3-2-1,
 standings of every bundled season). The naive run-rate baseline that
 everything is compared against extrapolates current scoring pace over the
 remaining rounds.
+
+Driver snapshots key their history on the driver code (a mid-season
+substitution starts fresh instead of inheriting the seat's points), carry
+the rolling teammate head-to-head margins (h2h_race_season /
+h2h_quali_season, inclusive of the snapshot round like every snapshot
+feature) and a circuit-type categorical (street / power / technical /
+balanced); the training fits weight the most recent seasons higher
+(recency_sample_weights by season, instead of counting every season
+equally). The constructors' championship has no teammate concept — its
+snapshots get the circuit type only.
 """
 
 import argparse
@@ -92,11 +102,14 @@ DRIVER_FEATURES = [
     "podiums",
     "dnf_count",
     "dnf_rate",
+    "h2h_race_season",
+    "h2h_quali_season",
     "team_points_so_far",
     "team_points_per_round",
     "team_points_last3_rate",
     "team_finish_avg",
     "team_dnf_rate",
+    "circuit_type_id",
     "team_id",
     "driver_id",
 ]
@@ -117,6 +130,7 @@ TEAM_FEATURES = [
     "podiums",
     "dnf_count",
     "dnf_rate",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -230,9 +244,11 @@ def _driver_snapshots(df, year, rounds_total):
     """One row per (driver, round): the state of the championship AFTER that
     round completed — points so far, scoring rates, standings position, form
     and reliability stats, all inclusive of the round itself (a snapshot at
-    the last completed round is exactly the live forecasting task)."""
-    d = df.sort_values(["driver_number", "round"]).copy()
-    by_driver = d.groupby("driver_number", sort=False)
+    the last completed round is exactly the live forecasting task). Driver
+    history is keyed on the three-letter code: a mid-season substitution
+    starts its own history instead of inheriting the seat's."""
+    d = df.sort_values(["driver", "round"]).copy()
+    by_driver = d.groupby("driver", sort=False)
     d["rounds_done"] = by_driver.cumcount() + 1
     d["points_so_far"] = by_driver["round_points"].cumsum()
     d["points_last3_rate"] = by_driver["round_points"].transform(
@@ -247,9 +263,9 @@ def _driver_snapshots(df, year, rounds_total):
         lambda s: s.expanding(min_periods=1).mean())
     d["quali_delta_form3"] = by_driver["quali_delta"].transform(
         lambda s: s.rolling(3, min_periods=1).mean())
-    d["wins"] = d.groupby("driver_number", sort=False)["win_flag"].cumsum()
-    d["podiums"] = d.groupby("driver_number", sort=False)["podium_flag"].cumsum()
-    d["dnf_count"] = d.groupby("driver_number", sort=False)["dnf"].cumsum()
+    d["wins"] = d.groupby("driver", sort=False)["win_flag"].cumsum()
+    d["podiums"] = d.groupby("driver", sort=False)["podium_flag"].cumsum()
+    d["dnf_count"] = d.groupby("driver", sort=False)["dnf"].cumsum()
     d["points_per_round"] = d["points_so_far"] / d["rounds_done"]
     d["dnf_rate"] = d["dnf_count"] / d["rounds_done"]
     d["rounds_remaining"] = rounds_total - d["round"]
@@ -258,6 +274,16 @@ def _driver_snapshots(df, year, rounds_total):
     # to the baseline instead of re-deriving it from the components (and
     # losing to it late in the season, where the run-rate is near-exact)
     d["points_rate_projection"] = d["points_per_round"] * d["rounds_remaining"]
+    # rolling teammate head-to-head, inclusive of the round itself (like
+    # every snapshot feature): the margin against whoever shared the garage
+    # that round (positive = ahead), averaged over the season so far
+    d["h2h_race_round"] = common.teammate_value(d, "finish") - d["finish"]
+    d["h2h_quali_round"] = common.teammate_value(d, "quali_delta") - d["quali_delta"]
+    d["h2h_race_season"] = by_driver["h2h_race_round"].transform(
+        lambda s: s.expanding(min_periods=1).mean())
+    d["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
+        lambda s: s.expanding(min_periods=1).mean())
+    d["circuit_type_id"] = d["event"].map(common.circuit_type_id)
 
     team_rounds = _team_rounds(df)
     # only the team-level features ride along on driver rows (renamed with a
@@ -314,10 +340,12 @@ def _team_rounds(df):
 
 def _team_snapshots(df, year, rounds_total):
     """One row per (team, round) for the constructors' championship — the
-    same expanding-state shape as the driver snapshots."""
+    same expanding-state shape as the driver snapshots (no teammate concept
+    here: the entrant IS the team)."""
     tr = _team_rounds(df).copy()
     tr["rounds_remaining"] = rounds_total - tr["round"]
     tr["points_rate_projection"] = tr["points_per_round"] * tr["rounds_remaining"]
+    tr["circuit_type_id"] = tr["event"].map(common.circuit_type_id)
     tr["standings_pos"] = tr.groupby("round")["points_so_far"].rank(
         method="min", ascending=False)
     tr["leader_points"] = tr.groupby("round")["points_so_far"].transform("max")
@@ -333,8 +361,10 @@ DRIVER_SNAPSHOT_COLUMNS = [
     "finish_avg", "finish_form3", "best_finish",
     "quali_delta_avg", "quali_delta_form3",
     "wins", "podiums", "dnf_count", "dnf_rate",
+    "h2h_race_season", "h2h_quali_season",
     "team_points_so_far", "team_points_per_round", "team_points_last3_rate",
     "team_finish_avg", "team_dnf_rate",
+    "circuit_type_id",
 ]
 
 TEAM_SNAPSHOT_COLUMNS = [
@@ -344,6 +374,7 @@ TEAM_SNAPSHOT_COLUMNS = [
     "standings_pos", "gap_to_leader", "leader_points",
     "finish_avg", "best_finish", "quali_delta_avg",
     "podiums", "dnf_count", "dnf_rate",
+    "circuit_type_id",
 ]
 
 
@@ -439,7 +470,9 @@ def train_model(features, target_year, snapshot_round, mode="remaining",
     before `target_year`, at rounds up to `snapshot_round` (the training
     distribution mirrors the live task: the forecast season itself never
     contributes training rows, and later snapshots of past seasons are
-    excluded so early- and late-season forecasts train alike).
+    excluded so early- and late-season forecasts train alike). The
+    snapshots of the most recent seasons are weighted higher (recency
+    decay by season) than the early-era ones.
 
     mode "remaining" learns the points still to be scored (final − points
     so far) — the race pipeline's gain-model analogue, anchored at the
@@ -463,13 +496,19 @@ def train_model(features, target_year, snapshot_round, mode="remaining",
         target = train["final"].to_numpy(dtype=float)
     used = usable_features(train, spec["features"])
     X = train[used].to_numpy(dtype=float)
-    categorical = [used.index(c) for c in ("team_id", "driver_id") if c in used]
+    categorical = [used.index(c) for c in ("team_id", "driver_id", "circuit_type_id")
+                   if c in used]
+    # recency weighting: the most recent seasons carry more signal about the
+    # current regulation era, so their snapshots weigh more than early ones
+    weights = common.recency_sample_weights(train["year"].to_numpy(),
+                                            common.RECENCY_HALF_LIFE_SEASONS)
     # leave-one-season-out folds: the tuner's (and cache key's) round array
     # is the season year
     model, tuned = common.train_or_load(
         f"championship:{championship}:{mode}", X, target,
         train["year"].to_numpy(),
-        profile=profile, categorical_features=categorical)
+        profile=profile, categorical_features=categorical,
+        sample_weight=weights)
     return model, train, used, tuned
 
 

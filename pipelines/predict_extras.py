@@ -7,10 +7,6 @@ The selected model scores every driver of the target round with P(driver
 achieves the milestone); the top probability is the predicted driver. The
 pole model uses day-before-quali information only (FP1/FP2, sprint
 qualifying, past qualifying form — the same constraint the grid pipeline
-The selected model scores every driver of the target round with P(driver
-achieves the milestone); the top probability is the predicted driver. The
-pole model uses day-before-quali information only (FP1/FP2, sprint
-qualifying, past qualifying form — the same constraint the grid pipeline
 originally used), so it never needs the target round's qualifying and runs
 in three modes: "post" reviews a completed round, "pre" predicts after
 qualifying (the pole flag is known, so the call is scored) and "prequali"
@@ -51,6 +47,12 @@ twins of the shared f1_common machinery (make_classifier / tune_classifier,
 pooled cross-validated log loss instead of MAE); only the
 permutation-importance helpers stay local to this module, because they
 score predict_proba instead of predict.
+
+Like the order pipelines, driver history is keyed on the driver code (a
+mid-season substitution starts fresh), the feature sets carry the rolling
+teammate head-to-head margins, the rookie `rounds_before` experience
+counter and the circuit-type categorical, and the training fits weight
+recent rounds higher (recency_sample_weights).
 """
 
 import argparse
@@ -113,6 +115,9 @@ POLE_FEATURES = [
     "team_quali_form_season",
     "driver_points_before",
     "team_points_before",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -133,6 +138,10 @@ WINNER_FEATURES = [
     "team_form_season",
     "driver_points_before",
     "team_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "driver_wins_before",
     "team_id",
 ]
@@ -157,6 +166,10 @@ PODIUM_FEATURES = [
     "team_form_season",
     "driver_points_before",
     "team_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "driver_podiums_before",
     "team_id",
 ]
@@ -177,6 +190,10 @@ FIRST_DNF_FEATURES = [
     "driver_dnf_rate_season",
     "team_dnf_rate_season",
     "driver_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -194,6 +211,10 @@ FASTEST_LAP_FEATURES = [
     "driver_form_season",
     "driver_fl_before",
     "driver_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -220,6 +241,9 @@ SPRINT_POLE_FEATURES = [
     "sprint_finish_last",
     "driver_points_before",
     "team_points_before",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -238,6 +262,9 @@ SPRINT_WIN_FEATURES = [
     "sprint_finish_last",
     "sprint_form_season",
     "driver_points_before",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "team_id",
 ]
 
@@ -250,9 +277,12 @@ SPRINT_WIN_FEATURES = [
 # before the round (corrected standings: race points plus the era's sprint
 # points, since the stored `points` column is race-session points only)
 # plus the form / reliability / practice-pace signals the race-milestone
-# models share. Deliberately no team_id: the pool spans many seasons, and
-# the per-frame categorical codes of eight concatenated seasons would not
-# identify a team consistently.
+# models share, the rolling teammate head-to-head margins, the rookie
+# experience counter and the track-character categorical. Deliberately no
+# team_id: the pool spans many seasons, and the per-frame categorical codes
+# of eight concatenated seasons would not identify a team consistently.
+# circuit_type_id IS safe across frames: its encoding is fixed
+# (f1_common.CIRCUIT_TYPE_IDS), not factorized per frame.
 CHAMPION_FEATURES = [
     "round",
     "rounds_remaining",
@@ -265,6 +295,10 @@ CHAMPION_FEATURES = [
     "driver_form_season",
     "driver_dnf_rate_season",
     "team_title_points_before",
+    "h2h_race_season",
+    "h2h_quali_season",
+    "rounds_before",
+    "circuit_type_id",
     "grid",
     "quali_delta",
     "fp_best_delta",
@@ -669,7 +703,10 @@ def build_features(data):
     # (DNS) rows never compare true
     df["podium"] = (df["finish"] <= 3).astype(int)
 
-    by_driver = df.groupby("driver_number", sort=False)
+    # driver history is keyed on the three-letter code, not the car number:
+    # a mid-season substitution must start with its own (empty) history, not
+    # inherit the seat's previous occupant's form
+    by_driver = df.groupby("driver", sort=False)
     # race form (all shifted: information from before the round)
     df["driver_last_finish"] = by_driver["finish"].transform(lambda s: s.shift(1))
     df["driver_form_3"] = by_driver["finish"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
@@ -703,6 +740,18 @@ def build_features(data):
     df["quali_form_season"] = by_driver["quali_pos"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
     df["team_quali_form_3"] = by_driver["team_quali_mean"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
     df["team_quali_form_season"] = by_driver["team_quali_mean"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # rolling teammate head-to-head: the margin against whoever shared the
+    # garage that round (positive = ahead), averaged over the rounds before
+    # this one (NaN until both members of a pairing have a comparable result)
+    df["h2h_race_round"] = common.teammate_value(df, "finish") - df["finish"]
+    df["h2h_quali_round"] = common.teammate_value(df, "quali_pos") - df["quali_pos"]
+    df["h2h_race_season"] = by_driver["h2h_race_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    df["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
+        lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # rookie / driver-change handling: rounds completed before this one
+    df["rounds_before"] = by_driver.cumcount().astype(float)
+    df["circuit_type_id"] = df["event"].map(common.circuit_type_id)
     return df
 
 
@@ -748,9 +797,11 @@ def add_championship_columns(df, year, total_rounds, complete):
     completed round), the team's title points, the rounds remaining, and
     the `champion` flag: 1 on every row of the season's title winner once
     the season is complete, all-0 while it runs (the same unknown-outcome
-    convention the pre-mode loaders use for the other milestones)."""
+    convention the pre-mode loaders use for the other milestones). Title
+    points accumulate per driver code, so a mid-season substitution starts
+    at zero instead of inheriting the seat's previous occupant's tally."""
     df = df.copy()
-    by_driver = df.groupby("driver_number", sort=False)
+    by_driver = df.groupby("driver", sort=False)
     df["title_points"] = (df["points"].fillna(0.0)
                           + df["sprint_finish"].map(_sprint_points(year)).fillna(0.0))
     df["champ_points_before"] = by_driver["title_points"].transform(
@@ -919,7 +970,8 @@ def train_model(features, target_round, name, profile="fast", history=None):
 
     Returns (model, train frame, used feature list, tuned hyperparameters);
     raises ValueError when there is no training data or no positive
-    examples (a classifier cannot be fit on a single class). Every fit
+    examples (a classifier cannot be fit on a single class). Training rows
+    are weighted by recency (recent rounds count more); every fit
     goes through f1_common.train_or_load, which reuses an identical
     previously fitted model (f1_common's fitted-model cache) instead of
     retraining.
@@ -943,10 +995,22 @@ def train_model(features, target_round, name, profile="fast", history=None):
                          f"before round {target_round}")
     used = usable_features(train, spec["features"])
     X = train[used].to_numpy(dtype=float)
-    categorical = [used.index("team_id")] if "team_id" in used else None
+    categorical = [used.index(name) for name in ("team_id", "circuit_type_id")
+                   if name in used] or None
+    # recency weighting: pool rounds are keyed season-unique (the champion
+    # pool repeats bare round numbers across seasons), in-season rounds decay
+    # on the round distance alone
+    if "season" in train.columns:
+        round_keys = (train["season"].astype(int) * 1000
+                      + train["round"].astype(int)).to_numpy()
+        weights = common.recency_sample_weights(
+            round_keys, common.RECENCY_HALF_LIFE_POOL_ROUNDS)
+    else:
+        weights = common.recency_sample_weights(train["round"].to_numpy())
     model, tuned = common.train_or_load(
         f"extras:{name}", X, target, train["round"].to_numpy(),
-        profile=profile, categorical_features=categorical, classifier=True)
+        profile=profile, categorical_features=categorical, classifier=True,
+        sample_weight=weights)
     return model, train, used, tuned
 
 
