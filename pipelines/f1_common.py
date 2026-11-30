@@ -236,7 +236,7 @@ COMPLETION_BUFFER = timedelta(hours=3)
 RATE_LIMIT_WAIT_SECS = 600
 RATE_LIMIT_MAX_WAITS = 8
 TRANSIENT_LOAD_RETRY_SECS = 30
-TRANSIENT_LOAD_MAX_RETRIES = 3
+TRANSIENT_LOAD_MAX_RETRIES = 5
 
 # --- verbosity ---------------------------------------------------------------
 
@@ -545,14 +545,12 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
                     frame = None
                     break
                 retries_left -= 1
+                # exponential backoff: 30s, 60s, 120s, 240s, 480s (capped at 10 min)
+                wait_secs = min(TRANSIENT_LOAD_RETRY_SECS * (2 ** (TRANSIENT_LOAD_MAX_RETRIES - retries_left - 1)), 600)
                 print(f"  transient load failure ({type(exc).__name__}) — "
-                      f"retrying round {rn:>2} in {TRANSIENT_LOAD_RETRY_SECS}s "
+                      f"retrying round {rn:>2} in {wait_secs}s "
                       f"({retries_left} retries left) ...")
-                time.sleep(TRANSIENT_LOAD_RETRY_SECS)
-            except Exception as exc:
-                print(f"  round {rn:>2} ({name}) skipped: {type(exc).__name__}: {exc}")
-                frame = None
-                break
+                time.sleep(wait_secs)
         if rate_limited:
             break
         if frame is None:

@@ -36,7 +36,7 @@
 ├── .github/workflows/       # refresh-data.yml (scheduled data refresh) + tests.yml (CI) + comment-triggered opencode.yml
 ├── data/  cache/            # season CSVs + team_colors.csv (tracked; kept current by the workflow) + fastf1 cache + fitted-model cache cache/models/ (both gitignored)
 ├── pytest.ini  requirements.txt  requirements-dev.txt  README.md  LICENSE
-└── TODO.md                  # ideas backlog — checked items are already implemented
+└── TODO.md                  # ideas backlog — unimplemented ideas and open follow-ups only
 ```
 
 Page scripts and `webapp_common` self-bootstrap `sys.path` (`webapp/` + `pipelines/`), so they run from the repo root without installation; `app.py` needs no bootstrap (imports only streamlit). `f1_common.BASE_DIR` anchors `cache/` and `data/` at the repo root, shared by pipelines, web app and notebooks no matter where each is executed from.
@@ -281,3 +281,17 @@ Takes ~5-10 min (re-runs backtest + charts). The championship notebook's single 
 - Remote: `https://github.com/scgon/Formula1RaceAndGridPredictor.git`, branch `main`; `git push origin main` works (credentials configured).
 - The web app is publicly hosted at https://formula1predictions.streamlit.app — treat the UI as user-facing: changes pushed to the repo can end up visible there.
 - Do not push to the GitHub Repo unless prompted to.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+
+Rules:
+- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph or an earlier read already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.

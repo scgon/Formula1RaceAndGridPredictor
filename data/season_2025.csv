@@ -64,7 +64,7 @@ round,event,driver_number,driver,team,grid,quali_time,finish,points,status,fp_ra
 4,Bahrain Grand Prix,12,ANT,Mercedes,5.0,90.213,11.0,0.0,Finished,,,,,,,0.3719999999999999
 4,Bahrain Grand Prix,14,ALO,Aston Martin,13.0,91.634,15.0,0.0,Finished,,,,,,,1.7930000000000064
 4,Bahrain Grand Prix,16,LEC,Ferrari,2.0,90.175,4.0,12.0,Finished,,,,,,,0.3340000000000032
-4,Bahrain Grand Prix,18,STR,Aston Martin,19.0,92.283,17.0,0.0,Finished,,,,,,,2.4420000000000077
+4,Bahrain Grand Prix,18,STR,Aston Martin,19.0,92.283,17.0,0.0,Finished,,,,,,,2.442000000000008
 4,Bahrain Grand Prix,22,TSU,Red Bull,10.0,91.228,9.0,2.0,Finished,,,,,,,1.3870000000000005
 4,Bahrain Grand Prix,23,ALB,Williams,15.0,92.04,12.0,0.0,Finished,,,,,,,2.1990000000000123
 4,Bahrain Grand Prix,27,HUL,Sauber,16.0,92.067,20.0,0.0,Disqualified,,,,,,,2.225999999999999
@@ -243,7 +243,7 @@ round,event,driver_number,driver,team,grid,quali_time,finish,points,status,fp_ra
 13,Belgian Grand Prix,12,ANT,Mercedes,19.0,102.139,16.0,0.0,Finished,,,,19.0,17.0,2.0,1.5769999999999982
 13,Belgian Grand Prix,14,ALO,Aston Martin,20.0,102.385,17.0,0.0,Finished,,,,14.0,14.0,0.0,1.8230000000000075
 13,Belgian Grand Prix,16,LEC,Ferrari,3.0,100.9,3.0,15.0,Finished,,,,4.0,4.0,0.0,0.338000000000008
-13,Belgian Grand Prix,18,STR,Aston Martin,16.0,102.502,14.0,0.0,Finished,,,,15.0,13.0,2.0,1.9399999999999975
+13,Belgian Grand Prix,18,STR,Aston Martin,16.0,102.502,14.0,0.0,Finished,,,,15.0,13.0,2.0,1.9399999999999973
 13,Belgian Grand Prix,22,TSU,Red Bull,7.0,101.245,13.0,0.0,Finished,,,,12.0,11.0,1.0,0.6830000000000069
 13,Belgian Grand Prix,23,ALB,Williams,5.0,101.201,6.0,8.0,Finished,,,,16.0,16.0,0.0,0.6389999999999958
 13,Belgian Grand Prix,27,HUL,Sauber,14.0,101.707,12.0,0.0,Finished,,,,17.0,18.0,-1.0,1.144999999999996
@@ -319,7 +319,7 @@ round,event,driver_number,driver,team,grid,quali_time,finish,points,status,fp_ra
 16,Italian Grand Prix,81,PIA,McLaren,3.0,78.982,3.0,15.0,Finished,,,,,,,0.1899999999999977
 16,Italian Grand Prix,87,BEA,Haas F1 Team,11.0,79.446,12.0,0.0,Finished,,,,,,,0.6539999999999964
 17,Azerbaijan Grand Prix,1,VER,Red Bull,1.0,101.117,1.0,25.0,Finished,,,,,,,0.0
-17,Azerbaijan Grand Prix,10,GAS,Alpine F1 Team,18.0,103.139,18.0,0.0,Lapped,,,,,,,2.0219999999999914
+17,Azerbaijan Grand Prix,10,GAS,Alpine F1 Team,18.0,103.139,18.0,0.0,Lapped,,,,,,,2.021999999999992
 17,Azerbaijan Grand Prix,12,ANT,Mercedes,4.0,101.464,4.0,12.0,Finished,,,,,,,0.3469999999999942
 17,Azerbaijan Grand Prix,14,ALO,Aston Martin,11.0,101.857,15.0,0.0,Finished,,,,,,,0.7399999999999949
 17,Azerbaijan Grand Prix,16,LEC,Ferrari,10.0,101.458,9.0,2.0,Finished,,,,,,,0.340999999999994
@@ -392,7 +392,7 @@ round,event,driver_number,driver,team,grid,quali_time,finish,points,status,fp_ra
 20,Mexico City Grand Prix,4,NOR,McLaren,1.0,75.586,1.0,25.0,Finished,,,,,,,0.0
 20,Mexico City Grand Prix,43,COL,Alpine F1 Team,20.0,77.67,16.0,0.0,Lapped,,,,,,,2.084000000000003
 20,Mexico City Grand Prix,44,HAM,Ferrari,3.0,75.938,8.0,4.0,Finished,,,,,,,0.3520000000000038
-20,Mexico City Grand Prix,5,BOR,Sauber,16.0,77.412,10.0,1.0,Finished,,,,,,,1.8260000000000076
+20,Mexico City Grand Prix,5,BOR,Sauber,16.0,77.412,10.0,1.0,Finished,,,,,,,1.826000000000008
 20,Mexico City Grand Prix,55,SAI,Williams,12.0,76.172,17.0,0.0,Retired,,,,,,,0.5859999999999985
 20,Mexico City Grand Prix,6,HAD,RB F1 Team,8.0,76.252,13.0,0.0,Lapped,,,,,,,0.6659999999999968
 20,Mexico City Grand Prix,63,RUS,Mercedes,4.0,76.034,7.0,6.0,Finished,,,,,,,0.4480000000000075

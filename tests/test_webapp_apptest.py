@@ -174,9 +174,18 @@ def test_championship_page_first_backtest_season_setting():
 
 @pytest.mark.slow
 def test_extras_page_full_run_on_a_completed_round():
+    # a completed extras season: the milestone models resolve to post mode
+    # (the round is completed), so the render is fully scored and deterministic
+    # apart from the schedule fetch
+    complete = [y for y in wc.bundled_years("extras") if y < datetime.now().year]
+    if not complete:
+        pytest.skip("no completed extras season is bundled")
+    season = max(complete)
     at = AppTest.from_file(str(PAGES / "page_extras.py"), default_timeout=900)
     at.run()
     assert not at.exception
+    at.sidebar.selectbox(key="extras_season").set_value(season)
+    at.run()  # re-render the target selectbox with the chosen season's rounds
     at.sidebar.selectbox(key="extras_target").set_value(
         _completed_target_label(at, "extras_target"))
     at.sidebar.button(key="extras_run").click()

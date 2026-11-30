@@ -1,19 +1,11 @@
 {
-  "0": "predict_fantasy.py",
-  "3": "test_f1_common.py",
-  "4": "predict_championship.py",
   "5": "steps",
-  "7": "test_race_pipeline.py",
   "8": "test_extras_pipeline.py",
-  "9": "Formula 1 Race & Grid Predictor",
   "10": "pytest",
   "11": "test_championship_pipeline.py",
   "12": "test_webapp_common.py",
   "13": "opencode",
   "14": "test_fantasy_pipeline.py",
   "15": "capture_stdout",
-  "18": "pathlib",
-  "28": "get_schedule",
-  "29": "vprint",
-  "30": "conftest.py"
+  "28": "get_schedule"
 }
