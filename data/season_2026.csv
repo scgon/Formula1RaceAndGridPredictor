@@ -483,3 +483,25 @@ round,event,driver_number,driver,team,grid,quali_time,finish,points,status,fp_ra
 22,Qatar Grand Prix,77,BOT,Cadillac F1 Team,21.0,,19.0,0.0,Lapped,,,,,,,
 22,Qatar Grand Prix,81,PIA,McLaren,4.0,,3.0,15.0,Finished,,,,,,,
 22,Qatar Grand Prix,87,BEA,Haas F1 Team,11.0,,11.0,0.0,Lapped,,,,,,,
+23,Abu Dhabi Grand Prix,1,NOR,McLaren,7.0,84.309,5.0,10.0,Finished,,,,,,,0.35299999999999443
+23,Abu Dhabi Grand Prix,10,GAS,Alpine F1 Team,11.0,85.169,9.0,2.0,Finished,,,,,,,1.2129999999999939
+23,Abu Dhabi Grand Prix,11,PER,Cadillac F1 Team,22.0,86.994,19.0,0.0,Lapped,,,,,,,3.0379999999999967
+23,Abu Dhabi Grand Prix,12,ANT,Mercedes,2.0,84.073,3.0,15.0,Finished,,,,,,,0.11699999999999022
+23,Abu Dhabi Grand Prix,14,ALO,Aston Martin,19.0,86.513,16.0,0.0,Lapped,,,,,,,2.557000000000002
+23,Abu Dhabi Grand Prix,16,LEC,Ferrari,8.0,84.39,7.0,6.0,Finished,,,,,,,0.4339999999999975
+23,Abu Dhabi Grand Prix,18,STR,Aston Martin,20.0,86.81,18.0,0.0,Lapped,,,,,,,2.853999999999999
+23,Abu Dhabi Grand Prix,23,ALB,Williams,17.0,86.102,17.0,0.0,Lapped,,,,,,,2.146000000000001
+23,Abu Dhabi Grand Prix,27,HUL,Audi,12.0,85.21,12.0,0.0,Finished,,,,,,,1.2539999999999907
+23,Abu Dhabi Grand Prix,3,VER,Red Bull,4.0,84.164,1.0,25.0,Finished,,,,,,,0.2079999999999984
+23,Abu Dhabi Grand Prix,30,LAW,RB F1 Team,10.0,85.053,13.0,0.0,Finished,,,,,,,1.0969999999999942
+23,Abu Dhabi Grand Prix,41,LIN,RB F1 Team,9.0,84.713,22.0,0.0,Retired,,,,,,,0.7569999999999908
+23,Abu Dhabi Grand Prix,43,COL,Alpine F1 Team,13.0,85.32,11.0,0.0,Finished,,,,,,,1.36399999999999
+23,Abu Dhabi Grand Prix,44,HAM,Ferrari,6.0,84.225,6.0,8.0,Finished,,,,,,,0.26899999999999125
+23,Abu Dhabi Grand Prix,5,BOR,Audi,16.0,85.476,20.0,0.0,Retired,,,,,,,1.519999999999996
+23,Abu Dhabi Grand Prix,51,CAM,Haas F1 Team,18.0,86.458,15.0,0.0,Lapped,,,,,,,2.5019999999999953
+23,Abu Dhabi Grand Prix,55,SAI,Williams,15.0,85.801,14.0,0.0,Lapped,,,,,,,1.8449999999999989
+23,Abu Dhabi Grand Prix,6,HAD,Red Bull,1.0,83.956,8.0,4.0,Finished,,,,,,,0.0
+23,Abu Dhabi Grand Prix,63,RUS,Mercedes,3.0,84.16,4.0,12.0,Finished,,,,,,,0.20399999999999352
+23,Abu Dhabi Grand Prix,77,BOT,Cadillac F1 Team,21.0,86.851,21.0,0.0,Retired,,,,,,,2.894999999999996
+23,Abu Dhabi Grand Prix,81,PIA,McLaren,5.0,84.222,2.0,18.0,Finished,,,,,,,0.26599999999999113
+23,Abu Dhabi Grand Prix,87,BEA,Haas F1 Team,14.0,85.548,10.0,1.0,Finished,,,,,,,1.5919999999999987
