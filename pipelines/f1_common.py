@@ -16,6 +16,8 @@ technical / balanced), the teammate head-to-head helper and the
 recency-sample-weight decay the training fits apply by round distance.
 """
 
+from __future__ import annotations  # sklearn types stay unevaluated (lazy import)
+
 import argparse
 import hashlib
 import os
@@ -27,17 +29,21 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import joblib
 import numpy as np
 from numpy.typing import ArrayLike
 import pandas as pd
-import sklearn
 import fastf1
 from fastf1.exceptions import DataNotLoadedError, ErgastError, RateLimitExceededError
 from requests.exceptions import RequestException
-from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
-from sklearn.inspection import permutation_importance
+
+# sklearn is imported inside the functions that use it, never at module level:
+# it is by far the slowest import here, and every web-app page (the homepage
+# included) imports this module long before anything is fitted.
+if TYPE_CHECKING:
+    from sklearn.ensemble import HistGradientBoostingRegressor
 
 warnings.filterwarnings("ignore")
 
@@ -614,6 +620,7 @@ def make_model(categorical_features: Sequence[int], profile: str = "fast",
     params = dict(FAST_PARAMS)
     if profile == "optimized" and tuned_params:
         params.update(tuned_params)
+    from sklearn.ensemble import HistGradientBoostingRegressor
     return HistGradientBoostingRegressor(
         categorical_features=categorical_features,
         random_state=MODEL_RANDOM_STATE,
@@ -643,6 +650,7 @@ def make_classifier(categorical_features, profile="fast", tuned_params=None):
     params = dict(CLASSIFIER_FAST_PARAMS)
     if profile == "optimized" and tuned_params:
         params.update(tuned_params)
+    from sklearn.ensemble import HistGradientBoostingClassifier
     return HistGradientBoostingClassifier(
         categorical_features=categorical_features,
         random_state=MODEL_RANDOM_STATE,
@@ -727,6 +735,8 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
                (combos[i] for i in rng.choice(len(combos), size=n_iter, replace=False))
                if combo != fast][:n_iter]
     candidates = [fast] + sampled
+
+    from sklearn.ensemble import HistGradientBoostingRegressor
 
     def pooled_mae(combo):
         errors = []
@@ -816,6 +826,8 @@ def tune_classifier(X, y, rounds, categorical_features=None,
                (combos[i] for i in rng.choice(len(combos), size=n_iter, replace=False))
                if combo != fast][:n_iter]
     candidates = [fast] + sampled
+
+    from sklearn.ensemble import HistGradientBoostingClassifier
 
     def pooled_log_loss(combo):
         losses = []
@@ -913,6 +925,7 @@ def _model_cache_key(tag, X, target, rounds, profile, categorical, classifier,
     profile, the estimator kind, the categorical column indices, the
     hyperparameter sources, the optional per-call tuner window bounds and
     recency sample weights, and the sklearn version."""
+    import sklearn
     h = hashlib.sha256()
     h.update(f"sklearn={sklearn.__version__}".encode())
     h.update(f"|tag={tag}|profile={profile}|classifier={classifier}".encode())
@@ -1072,6 +1085,7 @@ def importance_scores(model: HistGradientBoostingRegressor, feature_names: Seque
                       X: ArrayLike, target: ArrayLike, n_repeats: int = 5) -> pd.DataFrame:
     """Permutation importance (MAE increase when shuffled) as a DataFrame,
     ordered like the CLI report (descending importance)."""
+    from sklearn.inspection import permutation_importance
     result = permutation_importance(
         model, X, target,
         scoring="neg_mean_absolute_error",

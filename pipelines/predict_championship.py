@@ -171,6 +171,26 @@ def read_season_csv(year):
                        dtype={"driver_number": str})
 
 
+# Calendar length of every finished season. A finished calendar never changes,
+# so these seasons need no schedule fetch to be recognised as complete. Seasons
+# missing here (the current one, or one that just ended) fall back to the live
+# schedule; add a season once its last race has been run.
+FINISHED_SEASON_ROUNDS = {2018: 21, 2019: 21, 2020: 17, 2021: 22,
+                          2022: 22, 2023: 22, 2024: 24, 2025: 24}
+
+
+def completed_season_rounds(year, data, schedule_loader):
+    """The season's calendar length when `data` covers its complete calendar,
+    else None. Only a season outside FINISHED_SEASON_ROUNDS loads a schedule."""
+    rounds_total = FINISHED_SEASON_ROUNDS.get(year)
+    if rounds_total is not None:
+        return rounds_total if data["round"].max() >= rounds_total else None
+    schedule = schedule_loader(year)
+    if season_is_complete(year, schedule, data):
+        return int(schedule["RoundNumber"].max())
+    return None
+
+
 def season_is_complete(year, schedule, data):
     """Whether the season's whole calendar has run AND is covered by the
     data (the final round only counts COMPLETION_BUFFER after its race, so
@@ -197,9 +217,9 @@ def load_training_seasons(schedule_loader=None):
         except (OSError, ValueError) as exc:
             common.vprint(1, f"season {year}: unreadable ({exc}), skipped")
             continue
-        schedule = schedule_loader(year)
-        if season_is_complete(year, schedule, data):
-            seasons[year] = (data, int(schedule["RoundNumber"].max()))
+        rounds_total = completed_season_rounds(year, data, schedule_loader)
+        if rounds_total is not None:
+            seasons[year] = (data, rounds_total)
         else:
             common.vprint(1, f"season {year}: still in progress, not usable as training data")
     return seasons
@@ -221,7 +241,7 @@ def complete_season_years(schedule_loader=None):
             data = read_season_csv(year)
         except (OSError, ValueError):
             continue
-        if season_is_complete(year, schedule_loader(year), data):
+        if completed_season_rounds(year, data, schedule_loader) is not None:
             years.append(year)
     return sorted(years)
 
