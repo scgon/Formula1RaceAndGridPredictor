@@ -3,9 +3,7 @@
   "8": "test_extras_pipeline.py",
   "10": "pytest",
   "11": "test_championship_pipeline.py",
-  "12": "test_webapp_common.py",
   "13": "opencode",
   "14": "test_fantasy_pipeline.py",
-  "15": "capture_stdout",
-  "28": "get_schedule"
+  "15": "capture_stdout"
 }

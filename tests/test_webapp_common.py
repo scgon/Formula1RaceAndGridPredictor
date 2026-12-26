@@ -4,6 +4,8 @@ Streamlit-context fail-opens. No Streamlit run context and no network
 needed (the schedule tests monkeypatch the fetch)."""
 
 import re
+import subprocess
+import sys
 import time
 
 import pandas as pd
@@ -11,6 +13,21 @@ import pytest
 
 import f1_common
 import webapp_common as wc
+
+
+# --- startup cost -------------------------------------------------------------
+
+def test_importing_the_app_modules_loads_no_heavy_libraries():
+    # a fresh interpreter: this process has long since imported them. sklearn
+    # and altair dominated the cold start when they were module-level imports
+    code = ("import sys; sys.path[:0] = sys.argv[1:]; import webapp_common; "
+            "print([m for m in ('sklearn', 'altair') if m in sys.modules])")
+    root = f1_common.BASE_DIR
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(root / "webapp"), str(root / "pipelines")],
+        capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "[]"
 
 
 # --- stdout capture -----------------------------------------------------------

@@ -14,7 +14,6 @@ for _p in (_HERE, _HERE.parent / "pipelines"):
 import _bootstrap
 _bootstrap.fresh_modules()
 
-import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -366,6 +365,7 @@ with tab_backtest:
 
         palette = {"Model Recommended": "#00D2BE", "Blended Lineup": "#1e78ff",
                    "Naive Baseline": "#999999", "Dream Team Ceiling": "#E10600"}
+        import altair as alt  # lazy: slow import, only needed to draw
         chart = alt.Chart(chart_data).mark_line(point=True).encode(
             x=alt.X("Round:O", title="Championship Round"),
             y=alt.Y("Cumulative Points:Q", title="Total Cumulative Fantasy Points"),

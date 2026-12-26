@@ -239,7 +239,27 @@ def test_backtest_first_season_scopes_the_evaluated_seasons():
                                first_season=2022) == auto
 
 
+def test_finished_seasons_need_no_schedule(monkeypatch):
+    monkeypatch.setattr(pc, "FINISHED_SEASON_ROUNDS", {2023: 3})
+
+    def _no_fetch(year):
+        raise AssertionError(f"schedule {year} fetched")
+
+    assert pc.completed_season_rounds(2023, _raw_season(rounds=3), _no_fetch) == 3
+    # a truncated CSV is still not a complete season
+    assert pc.completed_season_rounds(2023, _raw_season(rounds=2), _no_fetch) is None
+    # a season the table does not know still asks the live schedule
+    with pytest.raises(AssertionError, match="schedule 2024 fetched"):
+        pc.completed_season_rounds(2024, _raw_season(rounds=3), _no_fetch)
+
+
+def test_finished_season_rounds_match_the_bundled_data():
+    for year, rounds_total in pc.FINISHED_SEASON_ROUNDS.items():
+        assert pc.read_season_csv(year)["round"].max() == rounds_total, year
+
+
 def test_complete_season_years_applies_the_completeness_rule(monkeypatch, tmp_path):
+    monkeypatch.setattr(pc, "FINISHED_SEASON_ROUNDS", {})  # synthetic calendars
     monkeypatch.setattr(pc.common, "DATA_DIR", tmp_path)
     for year, rounds in ((2023, 3), (2024, 2)):
         _raw_season(rounds=rounds).to_csv(tmp_path / f"season_{year}.csv", index=False)

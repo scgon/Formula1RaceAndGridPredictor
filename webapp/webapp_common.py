@@ -29,7 +29,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-import altair as alt
 import pandas as pd
 import streamlit as st
 from fastf1.exceptions import RateLimitExceededError
@@ -1212,6 +1211,7 @@ def predicted_order_chart(rows, cut_lines, colors, slot_label="position"):
     data["position"] = data["position"].astype(float)
     n_slots = int(data["position"].max())
     teams = list(dict.fromkeys(data["team"]))
+    import altair as alt  # lazy: slow import, only needed to draw
     scale = alt.Scale(domain=teams,
                       range=[readable_color(colors.get(t, "#999999")) for t in teams])
     lane_order = list(reversed(lane_names))  # first list entry = bottom lane
@@ -1250,6 +1250,7 @@ def ranked_bars_chart(table, entrant_col, value_col, colors, x_label,
     data = table if n is None else table.head(n)
     data = data[[entrant_col, "team", value_col]].copy()
     teams = list(dict.fromkeys(data["team"]))
+    import altair as alt  # lazy: slow import, only needed to draw
     scale = alt.Scale(domain=teams,
                       range=[readable_color(colors.get(t, "#999999")) for t in teams])
     return alt.Chart(data).mark_bar().encode(

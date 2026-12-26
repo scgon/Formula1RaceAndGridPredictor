@@ -64,7 +64,6 @@ import pandas as pd
 import fastf1
 from fastf1.ergast import Ergast
 from fastf1.exceptions import DataNotLoadedError
-from sklearn.inspection import permutation_importance
 
 import f1_common as common
 
@@ -1224,6 +1223,7 @@ def final_predictions(features, target, profile="fast", milestone="pole",
 def importance_scores(model, feature_names, X, y, n_repeats=5):
     """Permutation importance (log-loss increase when shuffled) as a
     DataFrame, ordered like the CLI report (descending importance)."""
+    from sklearn.inspection import permutation_importance  # lazy: slow import (see f1_common)
     result = permutation_importance(
         model, X, y,
         scoring="neg_log_loss",
