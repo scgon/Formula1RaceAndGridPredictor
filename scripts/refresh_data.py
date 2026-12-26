@@ -18,10 +18,12 @@ pipeline needs no collection of its own — it reads the race CSVs.
 
 Per season the race pipeline is collected before the grid pipeline (so the
 grid pipeline's session loads are served from the fastf1 cache the race
-pipeline just filled), and the extras pipeline runs last — it also needs
-race lap data, which the first two never download, so its first cold
-collection of a season burns the most API calls and is the likeliest to
-trip the rate limit (soft stop: resume by re-running). With
+pipeline just filled), and the extras pipeline runs last — it loads the most
+sessions per round, so it is the likeliest to trip the rate limit (soft
+stop: resume by re-running). Every required column comes from Jolpica;
+practice pace needs F1's live-timing archive, which has required an F1 TV
+login since October 2026 and refuses CI runners, so rounds without it are
+reported as a warning and never fail the run. With
 --wait-on-limit, hitting the rate limit makes collection sleep and retry
 instead of skipping rounds, so bulk generation takes longer but completes
 on its own. Exits non-zero when rounds are still missing (progress is
@@ -29,6 +31,7 @@ saved either way; simply run again later).
 """
 
 import argparse
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -87,24 +90,56 @@ def missing_rounds(kind, year, schedule):
     return missing
 
 
+def rounds_without_practice(kind, year):
+    """Collected rounds in which no driver has a practice pace value."""
+    path = f1_common.DATA_DIR / CSV_NAMES[kind].format(year=year)
+    if not path.exists():
+        return []
+    frame = pd.read_csv(path)
+    if frame.empty or not {"round", "fp_best_delta"}.issubset(frame.columns):
+        return []
+    has_pace = frame.groupby("round")["fp_best_delta"].apply(lambda s: s.notna().any())
+    return [int(rn) for rn in has_pace[~has_pace].index]
+
+
+def warn_missing_practice(kind, year):
+    """Report practice-pace gaps (as an annotation on GitHub Actions). Not a
+    failure: the models handle the missing values and a CI runner cannot
+    fetch them."""
+    rounds = rounds_without_practice(kind, year)
+    if rounds:
+        prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "WARNING: "
+        print(f"{prefix}Season {year} {kind}: no practice pace for round(s) "
+              f"{', '.join(map(str, rounds))}")
+
+
 def refresh_team_colors(year, schedule):
-    """Rewrite `year`'s rows in data/team_colors.csv from the latest
-    completed round's team colors (f1_common.season_team_colors).
+    """Add `year`'s rows to data/team_colors.csv from the latest completed
+    rounds' team colors (f1_common.season_team_colors). A season that is
+    already bundled is left alone: its colors do not change, and the lookup
+    costs API calls. To refresh one, delete its rows first.
 
     The web app renders from this bundle precisely so a fresh container
     never needs a live fastf1 session for colors. Best effort: a failed
     lookup (e.g. the API rate limit) only warns — the previously bundled
     rows stay in place and the next run retries."""
+    path = f1_common.TEAM_COLORS_CSV
+    if path.exists():
+        try:
+            if year in set(pd.read_csv(path)["year"]):
+                print(f"Season {year} team colors: already bundled")
+                return
+        except (OSError, ValueError, KeyError):
+            pass  # unreadable bundle: rebuilt below
     try:
         colors = f1_common.season_team_colors(year, schedule)
     except Exception as exc:
         print(f"Season {year} team colors: lookup failed ({exc}) — keeping the bundled rows")
         return
     if not colors:
-        print(f"Season {year} team colors: no completed rounds — nothing to bundle")
+        print(f"Season {year} team colors: not available — nothing to bundle")
         return
     others = []
-    path = f1_common.TEAM_COLORS_CSV
     if path.exists():
         try:
             existing = pd.read_csv(path)
@@ -126,8 +161,8 @@ def collect_year(year, wait_on_limit, collect_extras):
         return True
     ok = True
     # race first (fills the fastf1 cache the others share), grid second
-    # (adds sprint quali laps), extras last (adds race lap data — the only
-    # downloads the first two pipelines don't already make). Extras are
+    # (adds sprint quali laps), extras last (adds the race classification's
+    # lap counts and fastest-lap ranks). Extras are
     # only collected for the default years (previous + current season) and
     # for years that already have an extras CSV: a cold extras collection
     # costs ~25-30 API calls per round, too expensive to trigger as a
@@ -146,6 +181,8 @@ def collect_year(year, wait_on_limit, collect_extras):
             ok = False
         else:
             print(f"Season {year} {kind}: complete")
+    for kind in kinds:
+        warn_missing_practice(kind, year)
     refresh_team_colors(year, schedule)
     return ok
 

@@ -34,7 +34,7 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,7 +58,7 @@ jobs:
           if [ "${{ github.event.inputs.wait-on-limit }}" = "true" ]; then
             ARGS="$ARGS --wait-on-limit"
           fi
-          python scripts/refresh_data.py $ARGS
+          python -u scripts/refresh_data.py $ARGS
       # Save the fastf1 cache even when collection exits non-zero (some
       # rounds missing): the plain cache action skips its post step on job
       # failure, which would force every retry to re-download everything.
