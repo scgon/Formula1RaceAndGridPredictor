@@ -560,7 +560,7 @@ def test_collect_season_stops_soft_on_the_rate_limit(monkeypatch, tmp_path, caps
 
 
 @pytest.mark.parametrize("failure", [
-    f1_common.DataNotLoadedError("data unavailable"),
+    f1_common.ErgastError("bad gateway"),
     RequestConnectionError("connection dropped"),
 ])
 def test_collect_season_retries_transient_load_failures(
@@ -586,6 +586,57 @@ def test_collect_season_retries_transient_load_failures(
     assert calls == 2
     assert sorted(data["round"].unique()) == [1]
     assert "retrying round" in capsys.readouterr().out
+
+
+def _collect_failing(monkeypatch, tmp_path, failure, rounds=2):
+    """(load calls, sleeps) of a collection in which every load fails."""
+    monkeypatch.setattr(f1_common, "DATA_DIR", tmp_path)
+    sleeps, calls = [], []
+    monkeypatch.setattr(f1_common.time, "sleep", sleeps.append)
+    now = f1_common.utc_now()
+    schedule = pd.DataFrame([_schedule_row(rn, f"R{rn}", now - timedelta(days=30 - rn))
+                             for rn in range(1, rounds + 1)])
+
+    def _fail(year, rn, name):
+        calls.append(rn)
+        raise failure
+
+    data = f1_common.collect_season(
+        2020, schedule, filename="season_{year}.csv",
+        required_columns=REQUIRED, result_column="finish", load_round=_fail)
+    assert data.empty
+    return calls, sleeps
+
+
+def test_collect_season_does_not_retry_unavailable_data(monkeypatch, tmp_path, capsys):
+    calls, sleeps = _collect_failing(
+        monkeypatch, tmp_path, f1_common.DataNotLoadedError("login required"))
+    assert calls == [1, 2]  # each round tried once, the next one still runs
+    assert sleeps == []
+    assert "data not available" in capsys.readouterr().out
+
+
+def test_collect_season_caps_the_total_backoff(monkeypatch, tmp_path):
+    calls, sleeps = _collect_failing(
+        monkeypatch, tmp_path, RequestConnectionError("down"), rounds=4)
+    assert sleeps[:4] == [30, 60, 120, 240]  # exponential from the base delay
+    assert sum(sleeps) <= f1_common.TRANSIENT_LOAD_MAX_TOTAL_WAIT_SECS
+    assert set(calls) == {1, 2, 3, 4}  # every round still gets its attempt
+
+
+def test_season_team_colors_only_tries_the_latest_rounds(monkeypatch):
+    now = f1_common.utc_now()
+    schedule = pd.DataFrame([_schedule_row(rn, f"R{rn}", now - timedelta(days=30 - rn))
+                             for rn in range(1, 11)])
+    tried = []
+
+    def _unavailable(year, rn, session):
+        tried.append(rn)
+        raise f1_common.DataNotLoadedError("login required")
+
+    monkeypatch.setattr(f1_common.fastf1, "get_session", _unavailable)
+    assert f1_common.season_team_colors(2020, schedule) == {}
+    assert tried == [10, 9, 8]
 
 
 def test_collect_season_refetches_an_incomplete_cached_round(monkeypatch, tmp_path, capsys):

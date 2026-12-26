@@ -480,3 +480,76 @@ def test_champion_backtest_and_final_prediction():
     failed = predict_extras.final_predictions(target, 4, milestone="champion",
                                               history=None)
     assert "error" in failed
+
+
+# --- race lap facts (official classification, no live timing) ------------------
+
+def _stub_ergast(monkeypatch, *frames):
+    class _Ergast:
+        def get_race_results(self, **_kwargs):
+            return type("Response", (), {"content": list(frames)})()
+    monkeypatch.setattr(predict_extras, "Ergast", _Ergast)
+
+
+def test_race_lap_facts_reads_laps_and_fastest_lap(monkeypatch):
+    _stub_ergast(monkeypatch, pd.DataFrame({
+        "number": [1, 44, 16], "laps": [50, 50, 3],
+        "fastestLapRank": [2.0, 1.0, np.nan]}))
+    assert predict_extras.race_lap_facts(2026, 1) == ({"1": 50, "44": 50, "16": 3}, "44")
+
+
+@pytest.mark.parametrize("frames", [
+    [],
+    [pd.DataFrame({"number": [1], "laps": [50]})],
+    [pd.DataFrame({"number": [1], "laps": [50], "fastestLapRank": [np.nan]})],
+])
+def test_race_lap_facts_rejects_an_unpublished_classification(monkeypatch, frames):
+    _stub_ergast(monkeypatch, *frames)
+    with pytest.raises(predict_extras.DataNotLoadedError):
+        predict_extras.race_lap_facts(2026, 1)
+
+
+def test_first_retirements_handles_ties_and_no_retirements():
+    assert predict_extras.first_retirements({}) == set()
+    assert predict_extras.first_retirements({"1": 0, "4": 12, "16": 0}) == {"1", "16"}
+
+
+def _stub_sessions(monkeypatch, quali_positions):
+    index = ["1", "44", "16", "4"]
+    quali = pd.DataFrame({"Position": quali_positions}, index=index)
+    race = pd.DataFrame({
+        "Position": [1.0, 2.0, 3.0, np.nan],  # car 4 did not start
+        "GridPosition": [1.0, 2.0, 3.0, 4.0],
+        "Points": [25.0, 18.0, 0.0, 0.0],
+        "Status": ["Finished", "Lapped", "Retired", "Did not start"],
+        "Abbreviation": ["AAA", "BBB", "CCC", "DDD"],
+        "TeamName": ["X", "X", "Y", "Y"],
+    }, index=index)
+
+    class _Session:
+        def __init__(self, results):
+            self.results = results
+
+        def load(self, laps, **_kwargs):
+            assert laps is False  # lap data is behind the live-timing login
+
+    monkeypatch.setattr(predict_extras.fastf1, "get_session",
+                        lambda _y, _r, name: _Session({"Q": quali, "R": race}[name]))
+    monkeypatch.setattr(predict_extras, "_merge_weekend_features",
+                        lambda frame, *_args: frame)
+    monkeypatch.setattr(predict_extras, "race_lap_facts",
+                        lambda *_args: ({"1": 50, "44": 49, "16": 3, "4": 0}, "44"))
+
+
+def test_load_completed_round_builds_labels_without_lap_data(monkeypatch):
+    _stub_sessions(monkeypatch, [1.0, 2.0, 3.0, 4.0])
+    frame = predict_extras.load_completed_round(2026, 1, "Test").set_index("driver")
+    assert frame.index[frame["fastest_lap"] == 1].tolist() == ["BBB"]
+    # the DNS car has the fewest laps but never retired from the race
+    assert frame.index[frame["first_dnf"] == 1].tolist() == ["CCC"]
+
+
+def test_load_completed_round_waits_for_the_quali_classification(monkeypatch):
+    _stub_sessions(monkeypatch, [np.nan] * 4)
+    with pytest.raises(predict_extras.DataNotLoadedError):
+        predict_extras.load_completed_round(2026, 1, "Test")

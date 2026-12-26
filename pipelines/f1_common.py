@@ -34,7 +34,7 @@ from numpy.typing import ArrayLike
 import pandas as pd
 import sklearn
 import fastf1
-from fastf1.exceptions import DataNotLoadedError, RateLimitExceededError
+from fastf1.exceptions import DataNotLoadedError, ErgastError, RateLimitExceededError
 from requests.exceptions import RequestException
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from sklearn.inspection import permutation_importance
@@ -237,6 +237,15 @@ RATE_LIMIT_WAIT_SECS = 600
 RATE_LIMIT_MAX_WAITS = 8
 TRANSIENT_LOAD_RETRY_SECS = 30
 TRANSIENT_LOAD_MAX_RETRIES = 5
+# Ceiling on the backoff sleeps of one collect_season call, across all its
+# rounds: a provider that is down for hours must not eat the workflow timeout.
+TRANSIENT_LOAD_MAX_TOTAL_WAIT_SECS = 600
+
+# season_team_colors looks no further back than this many completed rounds.
+# Colors come from F1's live-timing archive, which has required an F1 TV login
+# since October 2026: when it is unreachable every round fails alike, and
+# walking a whole season only burns the hourly API budget.
+TEAM_COLOR_LOOKUP_ROUNDS = 3
 
 # --- verbosity ---------------------------------------------------------------
 
@@ -356,7 +365,7 @@ def completed_rounds(schedule: pd.DataFrame) -> list[tuple[int, str]]:
 def season_team_colors(year: int, schedule: pd.DataFrame | None = None) -> dict[str, str]:
     """{team name -> hex color} for one season, taken straight from the
     latest completed round's race results (the same source the notebooks
-    use). Needs fastf1 session data: with a cold cache this downloads a
+    use), trying at most TEAM_COLOR_LOOKUP_ROUNDS rounds. Needs fastf1 session data: with a cold cache this downloads a
     race session — which is exactly what a fresh app container cannot
     afford once the API rate limit is exhausted — so the web app renders
     from the bundled data/team_colors.csv (written from this function by
@@ -369,7 +378,8 @@ def season_team_colors(year: int, schedule: pd.DataFrame | None = None) -> dict[
     team gray everywhere."""
     if schedule is None:
         schedule = fastf1.get_event_schedule(year, include_testing=False)
-    for rn, _name in reversed(completed_rounds(schedule)):
+    recent = completed_rounds(schedule)[-TEAM_COLOR_LOOKUP_ROUNDS:]
+    for rn, _name in reversed(recent):
         try:
             session = fastf1.get_session(year, rn, "R")
             session.load(laps=False, telemetry=False, weather=False, messages=False)
@@ -492,6 +502,12 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
                      The merge dedupes keep="last", so re-fetched rows
                      replace the cached ones; a skipped re-fetch (rate
                      limit, load failure) leaves the cached rows in place.
+
+    Network and Ergast request errors are retried with exponential backoff,
+    up to TRANSIENT_LOAD_MAX_TOTAL_WAIT_SECS of sleep per call. A
+    DataNotLoadedError is not: the source answered without the data (not
+    published yet, or behind the live-timing login), which waiting a few
+    minutes cannot change — the round is left for the next run.
     """
     path = DATA_DIR / filename.format(year=year)
     completed = completed_rounds(schedule)
@@ -521,6 +537,7 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
     frames = []
     rate_limited = False
     waits_left = RATE_LIMIT_MAX_WAITS
+    transient_waited = 0
     for rn, name in todo:
         retries_left = TRANSIENT_LOAD_MAX_RETRIES
         while True:
@@ -538,15 +555,23 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
                 print(f"  API rate limit reached (500 calls/hour) — waiting "
                       f"{rate_limit_wait // 60} min, then retrying round {rn:>2} ...")
                 time.sleep(rate_limit_wait)
-            except (DataNotLoadedError, RequestException) as exc:
-                if retries_left <= 0:
+            except DataNotLoadedError as exc:
+                print(f"  round {rn:>2} ({name}) skipped: data not available "
+                      f"from the source ({exc})")
+                frame = None
+                break
+            except (RequestException, ErgastError) as exc:
+                wait_secs = min(TRANSIENT_LOAD_RETRY_SECS
+                                * 2 ** (TRANSIENT_LOAD_MAX_RETRIES - retries_left), 600)
+                out_of_time = (transient_waited + wait_secs
+                               > TRANSIENT_LOAD_MAX_TOTAL_WAIT_SECS)
+                if retries_left <= 0 or out_of_time:
                     print(f"  round {rn:>2} ({name}) skipped after transient load "
                       f"failures: {type(exc).__name__}: {exc}")
                     frame = None
                     break
                 retries_left -= 1
-                # exponential backoff: 30s, 60s, 120s, 240s, 480s (capped at 10 min)
-                wait_secs = min(TRANSIENT_LOAD_RETRY_SECS * (2 ** (TRANSIENT_LOAD_MAX_RETRIES - retries_left - 1)), 600)
+                transient_waited += wait_secs
                 print(f"  transient load failure ({type(exc).__name__}) — "
                       f"retrying round {rn:>2} in {wait_secs}s "
                       f"({retries_left} retries left) ...")

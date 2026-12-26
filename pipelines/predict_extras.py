@@ -24,8 +24,9 @@ sprint sessions happen before the weekend's Grand Prix qualifying, so the
 sprint models also run in prequali mode there (sprint results merge into
 the pre-quali frame once those sessions have run, so a post-sprint-quali
 call is already scored). The first-retirement and fastest-lap targets are
-derived from race lap data, which neither of the other two pipelines
-collects, so this pipeline keeps its own season CSV
+derived from the laps-completed and fastest-lap-rank fields of the official
+race classification (Jolpica/Ergast), which neither of the other two
+pipelines stores, so this pipeline keeps its own season CSV
 (extras_season_{year}.csv); the podium target is derived from the stored
 finish column (classified top three), like the sprint targets.
 
@@ -61,6 +62,8 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 import fastf1
+from fastf1.ergast import Ergast
+from fastf1.exceptions import DataNotLoadedError
 from sklearn.inspection import permutation_importance
 
 import f1_common as common
@@ -500,31 +503,52 @@ def _merge_weekend_features(frame, year, round_number):
     return frame
 
 
+def race_lap_facts(year, round_number):
+    """({driver number -> laps completed}, fastest-lap driver number) from
+    the official race classification on Jolpica/Ergast.
+
+    Deliberately not from session.laps: that is F1's live-timing archive,
+    which has required an F1 TV login since October 2026 and refuses
+    datacenter addresses (the refresh workflow's runner) even with one.
+    Raises DataNotLoadedError while the classification, or its fastest-lap
+    ranking, is unpublished, so an incomplete round is never saved."""
+    content = Ergast().get_race_results(season=year, round=round_number,
+                                        limit=100).content
+    if not content or content[0].empty:
+        raise DataNotLoadedError("race classification not published yet")
+    results = content[0]
+    numbers = results["number"].astype(int).astype(str)
+    laps_done = {num: int(laps) for num, laps in zip(numbers, results["laps"])
+                 if pd.notna(laps)}
+    if "fastestLapRank" not in results.columns:
+        raise DataNotLoadedError("fastest-lap ranking not published yet")
+    fastest = numbers[(results["fastestLapRank"] == 1).to_numpy()]
+    if fastest.empty:
+        raise DataNotLoadedError("fastest-lap ranking not published yet")
+    return laps_done, fastest.iloc[0]
+
+
+def first_retirements(dnf_laps):
+    """Car numbers that retired on the fewest completed laps (several on a
+    tie, e.g. a lap-1 pile-up); empty when nobody retired."""
+    if not dnf_laps:
+        return set()
+    earliest = min(dnf_laps.values())
+    return {num for num, laps in dnf_laps.items() if laps == earliest}
+
+
 def load_completed_round(year, round_number, event_name):
     quali = fastf1.get_session(year, round_number, "Q")
     quali.load(laps=False, telemetry=False, weather=False, messages=False)
     race = fastf1.get_session(year, round_number, "R")
-    race.load(laps=True, telemetry=False, weather=False, messages=False)
+    race.load(laps=False, telemetry=False, weather=False, messages=False)
     qres = quali.results
     rres = race.results
+    # a round saved without its qualifying order would never be re-fetched
+    if qres.empty or qres["Position"].isna().all():
+        raise DataNotLoadedError("qualifying classification not published yet")
     pole_time = common.pole_seconds(qres)
-
-    # lap-derived milestones: fastest lap and (for the first retirement)
-    # how many laps each driver completed before stopping
-    laps = race.laps
-    clean = pd.DataFrame()
-    if laps is not None and not laps.empty:
-        clean = laps[laps["LapTime"].notna()]
-        if "Deleted" in clean.columns:
-            clean = clean[clean["Deleted"] != True]
-    laps_done = {}
-    fl_driver = None
-    if not clean.empty:
-        by_car = clean.groupby(clean["DriverNumber"].astype(str))
-        laps_done = by_car["LapNumber"].max().to_dict()
-        best = by_car["LapTime"].min()
-        if best.notna().any():
-            fl_driver = str(best.idxmin())
+    laps_done, fl_driver = race_lap_facts(year, round_number)
 
     dnf_cars = {}
     quali_pos = {}
@@ -537,10 +561,7 @@ def load_completed_round(year, round_number, event_name):
         retired = pd.notna(finish) and not _finished_like(rres.at[num, "Status"])
         if retired:
             dnf_cars[str(num)] = int(laps_done.get(str(num), 0))
-    first_dnf_cars = set()
-    if dnf_cars:
-        earliest = min(dnf_cars.values())
-        first_dnf_cars = {num for num, laps in dnf_cars.items() if laps == earliest}
+    first_dnf_cars = first_retirements(dnf_cars)
 
     points_map = {}
     for num in rres.index:
