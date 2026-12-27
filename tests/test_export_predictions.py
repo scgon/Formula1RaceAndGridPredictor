@@ -1,5 +1,6 @@
 """Offline tests for scripts/export_predictions.py on a synthetic season:
-strict JSON output, the latest/next index and the no-grid (prequali) shape."""
+strict JSON output, each pipeline's latest/next index, the shapes before
+qualifying, and one pipeline failing without touching the others."""
 
 import json
 
@@ -9,6 +10,10 @@ import pytest
 
 import export_predictions
 import f1_common
+import predict_championship
+import predict_extras
+import predict_fantasy
+import predict_grid
 import predict_race
 
 NOW = pd.Timestamp("2030-06-01")
@@ -45,10 +50,11 @@ def season(monkeypatch):
     def session_utc(row, name):
         return row["race"] - (pd.Timedelta(days=1) if name != "Race" else pd.Timedelta(0))
 
-    for module in (f1_common, predict_race):
+    for module in (f1_common, predict_race, predict_grid, predict_extras, predict_fantasy):
         monkeypatch.setattr(module, "utc_now", lambda: NOW)
         monkeypatch.setattr(module, "session_utc", session_utc)
-    monkeypatch.setattr(export_predictions, "load_season", lambda year: (2030, schedule, data))
+    monkeypatch.setattr(export_predictions, "load_season",
+                        lambda module, year, min_rounds=1: (2030, schedule, data))
 
     def upcoming(year, rnd, event, fallback):
         frame = _weekend(rnd)
@@ -114,3 +120,147 @@ def test_failed_run_keeps_the_previous_export(season, tmp_path, monkeypatch):
     with pytest.raises(ConnectionError):
         export_predictions.export_race(tmp_path)
     assert {p.name: p.read_bytes() for p in (tmp_path / "race").iterdir()} == before
+
+
+SPRINT_ROUNDS = (2, 4, 6)
+
+
+def _full_weekend(rnd):
+    """A weekend with the columns of every pipeline's season CSV."""
+    frame = _weekend(rnd).reindex(columns=[*dict.fromkeys(
+        [*predict_race.RAW_COLUMNS, *predict_grid.RAW_COLUMNS, *predict_extras.RAW_COLUMNS])])
+    frame["quali_pos"] = frame["grid"]
+    frame["pole"] = (frame["quali_pos"] == 1).astype(int)
+    frame["winner"] = (frame["finish"] == 1).astype(int)
+    frame["dnf"] = frame["first_dnf"] = (frame["finish"] == 10).astype(int)
+    frame.loc[frame["dnf"] == 1, "status"] = "Retired"
+    frame["fastest_lap"] = (frame["finish"] == 2).astype(int)
+    if rnd in SPRINT_ROUNDS:
+        frame["sprint_quali_pos"] = frame["grid"]
+        frame["sprint_finish"] = frame["finish"]
+    return frame
+
+
+@pytest.fixture
+def full_season(season, tmp_path_factory, monkeypatch):
+    """The synthetic season for every pipeline, after two complete ones."""
+    data = pd.concat([_full_weekend(r) for r in range(1, ROUNDS + 1)], ignore_index=True)
+    folder = tmp_path_factory.mktemp("data")
+    for year in (2028, 2029):
+        data.to_csv(folder / f"season_{year}.csv", index=False)
+    monkeypatch.setattr(f1_common, "DATA_DIR", folder)
+    monkeypatch.setattr(predict_championship, "FINISHED_SEASON_ROUNDS", {2028: ROUNDS, 2029: ROUNDS})
+    monkeypatch.setattr(predict_fantasy, "official_price_snapshot", lambda year, rnd: None)
+    monkeypatch.setattr(export_predictions, "load_season",
+                        lambda module, year, min_rounds=1: (2030, season, data))
+
+    def upcoming(year, rnd, event, fallback):
+        frame = _full_weekend(rnd)
+        frame[["grid", "quali_pos", "quali_time", "quali_delta", "finish"]] = np.nan
+        frame[["points", "status"]] = [0.0, ""]
+        frame[["pole", "winner", "dnf", "first_dnf", "fastest_lap"]] = 0
+        return frame
+
+    monkeypatch.setattr(predict_grid, "load_upcoming_round", upcoming)
+    for module in (predict_race, predict_extras):
+        monkeypatch.setattr(module, "load_upcoming_round_prequali", upcoming)
+    return season
+
+
+def test_grid_export(full_season, tmp_path):
+    index = export_predictions.export_grid(tmp_path)
+    assert (index["latest"], index["next"]) == ("2030-07.json", "2030-08.json")
+    latest = _strict_load(tmp_path / "grid" / index["latest"])
+    assert latest["actual_pole"] == "D00"
+    assert all(d["quali"] == d["last_quali"] for d in latest["drivers"])
+    for lane in latest["lanes"]:
+        assert sorted(d["predictions"][lane]["position"] for d in latest["drivers"]) == list(range(1, 11))
+    upcoming = _strict_load(tmp_path / "grid" / index["next"])
+    assert (upcoming["mode"], upcoming["actual_pole"]) == ("pre", None)
+    assert all(d["quali"] is None and d["last_quali"] for d in upcoming["drivers"])
+
+
+def test_championship_export(full_season, tmp_path):
+    index = export_predictions.export_championship(tmp_path)
+    assert index["latest"] == {"drivers": "2030-07-drivers.json",
+                               "constructors": "2030-07-constructors.json"}
+    assert index["next"] is None
+    for championship, entrants in (("drivers", 10), ("constructors", 5)):
+        payload = _strict_load(tmp_path / "championship" / index["latest"][championship])
+        assert (payload["mode"], payload["rounds_total"]) == ("live", ROUNDS + 1)
+        assert payload["actual_champion"] is None
+        assert len(payload["entrants"]) == entrants
+        for entrant in payload["entrants"]:
+            assert entrant["final_points"] is None
+            assert all(p["points"] >= entrant["points"] for p in entrant["predictions"].values())
+        # 2028 has no earlier season to train on
+        assert [s["season"] for s in payload["backtest"]["seasons"]] == [2029]
+
+
+def test_championship_export_needs_enough_rounds(full_season, tmp_path):
+    with pytest.raises(SystemExit):
+        export_predictions.export_championship(tmp_path, rounds=[2])
+    assert not (tmp_path / "championship").exists()
+
+
+def test_extras_export(full_season, tmp_path):
+    index = export_predictions.export_extras(tmp_path)
+    assert set(index["latest"]) == set(index["next"]) == set(predict_extras.TARGETS)
+    # before qualifying only the models that never need the grid can predict
+    assert {m for m, name in index["next"].items() if name} == {"pole", "champion"}
+    for milestone, name in index["latest"].items():
+        payload = _strict_load(tmp_path / "extras" / name)
+        assert payload["round"] == (6 if milestone.startswith("sprint_") else ROUNDS)
+        assert payload["milestone"] == milestone
+        assert [d["rank"] for d in payload["drivers"]] == list(range(1, 11))
+        assert payload["pick"] == payload["drivers"][0]["driver"]
+    podium = _strict_load(tmp_path / "extras" / index["latest"]["podium"])
+    assert len(podium["actual"]) == 3
+    assert _strict_load(tmp_path / "extras" / index["latest"]["champion"])["actual"] is None
+
+
+def test_extras_rounds_skip_sprint_models_on_other_weekends(full_season, tmp_path):
+    index = export_predictions.export_extras(tmp_path, rounds=[7])
+    assert (index["latest"], index["next"]) == (None, None)
+    assert {r["milestone"] for r in index["races"]} == {
+        m for m in predict_extras.TARGETS if not m.startswith("sprint_")}
+
+
+def test_next_sprint_can_be_a_later_weekend():
+    schedule = pd.DataFrame([
+        {"RoundNumber": rnd, "Session3": session, "Session5DateUtc": pd.Timestamp("2099-01-01"),
+         "Session5": "Race"} for rnd, session in ((8, "Practice 3"), (9, "Sprint"))])
+    assert export_predictions.next_sprint(schedule) == 9
+    assert export_predictions.next_sprint(schedule.iloc[:1]) is None
+
+
+def test_fantasy_export_supports_any_budget(full_season, tmp_path):
+    index = export_predictions.export_fantasy(tmp_path)
+    assert (index["latest"], index["next"]) == ("2030-07.json", "2030-08.json")
+    payload = _strict_load(tmp_path / "fantasy" / index["latest"])
+    assert payload["price_source"] == "bundled"
+    # the exported prices and projections alone reproduce the recommended team
+    lane = payload["recommended_lane"]
+    frames, prices = [], []
+    for assets, key in ((payload["drivers"], "driver"), (payload["constructors"], "team")):
+        frames.append(pd.DataFrame([{key: a[key], "team": a["team"],
+                                     "pred_points": a["predictions"][lane]["points"]} for a in assets]))
+        prices.append({a[key]: a["price"] for a in assets})
+    best = predict_fantasy.optimize_team(*frames, *prices, budget=payload["budget"])["optimal"]
+    recommended = payload["lineups"]["recommended"]
+    assert (best["points"], best["cost"]) == (recommended["points"], recommended["cost"])
+    upcoming = _strict_load(tmp_path / "fantasy" / index["next"])
+    assert (upcoming["mode"], upcoming["lineups"]["dream"]) == ("prequali", None)
+
+
+def test_one_failing_pipeline_does_not_stop_the_others(tmp_path, monkeypatch, capsys):
+    def fails(*args):
+        raise ConnectionError("provider down")
+
+    done = {"races": [{"file": "2030-07.json", "event": "Event 7", "mode": "post"}]}
+    monkeypatch.setattr(predict_race, "setup", lambda: None)
+    monkeypatch.setattr(export_predictions, "EXPORTS", {"race": fails, "grid": lambda *args: done})
+    with pytest.raises(SystemExit) as stopped:
+        export_predictions.main(["--only", "race", "grid", "--out", str(tmp_path)])
+    assert "race" in str(stopped.value.code) and "grid" not in str(stopped.value.code)
+    assert "2030-07.json" in capsys.readouterr().out
