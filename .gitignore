@@ -8,3 +8,6 @@ data/*
 
 # graphify's dated safety copies of the curated graph (created by `graphify update`)
 graphify-out/20??-??-??/
+
+# scripts/export_predictions.py output (built and deployed, never committed)
+export/
