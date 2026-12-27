@@ -1,0 +1,13 @@
+{
+  // The static site as a Cloudflare Worker without any code: Cloudflare only
+  // serves the files. Deployed by the deploy job in
+  // .github/workflows/refresh-data.yml to https://f1-predictions.<account>.workers.dev
+  "name": "f1-predictions",
+  "compatibility_date": "2026-12-27",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page"
+  }
+}
