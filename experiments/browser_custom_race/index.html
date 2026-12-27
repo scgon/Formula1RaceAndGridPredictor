@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Custom race in the browser: timing test</title>
+<style>body{font:16px/1.5 system-ui;margin:2rem auto;max-width:42rem;padding:0 1rem}</style>
+<h1>Custom race in the browser</h1>
+<p id="status">Running…</p>
+<pre id="log"></pre>
+<script>
+  const log = (t) => { document.getElementById("log").textContent += t + "\n"; };
+  const worker = new Worker("worker.js" + location.search, { type: "module" });
+  worker.onmessage = ({ data: { type, data } }) => {
+    if (type === "log") log(data);
+    if (type === "done") { window.result = data; status("Finished"); log(JSON.stringify(data.env)); }
+    if (type === "error") { status("Failed"); log(data); }
+  };
+  worker.onerror = (e) => { status("Failed"); log(e.message); };
+  const status = (t) => { document.getElementById("status").textContent = t; };
+</script>

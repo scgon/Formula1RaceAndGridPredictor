@@ -25,9 +25,9 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
-import fastf1
 
 import f1_common as common
+from f1_common import fastf1  # None where it is not installed (see f1_common)
 
 MIN_TRAIN_ROUNDS = common.MIN_TRAIN_ROUNDS
 PRACTICE_BUFFER = timedelta(hours=2)
