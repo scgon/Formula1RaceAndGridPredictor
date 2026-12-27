@@ -1245,10 +1245,13 @@ def ranked_bars_chart(table, entrant_col, value_col, colors, x_label,
     """Horizontal team-colored bars for one ranked projection: the first row
     renders as the top bar (pass the table sorted by the value, descending).
     The generic base of probability_chart; the championship page uses it for
-    projected final points (all entrants, not just the top n). Render with
+    projected final points (all entrants, not just the top n). entrant_col
+    may be "team" itself (the constructors' championship). Render with
     st.altair_chart(..., theme="streamlit")."""
     data = table if n is None else table.head(n)
-    data = data[[entrant_col, "team", value_col]].copy()
+    # selecting "team" twice would duplicate the column, which Altair rejects
+    names = list(dict.fromkeys([entrant_col, "team"]))
+    data = data[[*names, value_col]].copy()
     teams = list(dict.fromkeys(data["team"]))
     import altair as alt  # lazy: slow import, only needed to draw
     scale = alt.Scale(domain=teams,
@@ -1258,7 +1261,7 @@ def ranked_bars_chart(table, entrant_col, value_col, colors, x_label,
         x=alt.X(f"{value_col}:Q", title=x_label,
                 axis=alt.Axis(format=axis_format or value_format)),
         color=alt.Color("team:N", scale=scale, legend=None),
-        tooltip=[f"{entrant_col}:N", "team:N",
+        tooltip=[*(f"{name}:N" for name in names),
                  alt.Tooltip(f"{value_col}:Q", format=value_format)],
     ).properties(height=30 + 28 * len(data))
 

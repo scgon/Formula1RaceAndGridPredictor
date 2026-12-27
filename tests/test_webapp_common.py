@@ -214,6 +214,16 @@ def test_probability_chart_builds_offline():
     assert chart.to_dict()
 
 
+def test_ranked_bars_chart_with_teams_as_entrants():
+    # the constructors' table: the entrant column IS the team column
+    table = pd.DataFrame({"team": ["T1", "T2"], "pred_final": [100.0, 50.0]})
+    spec = wc.ranked_bars_chart(table, "team", "pred_final",
+                                {"T1": "#ff0000", "T2": "#0000ff"}, "pts").to_dict()
+    assert spec["encoding"]["y"]["field"] == "team"
+    assert spec["encoding"]["y"]["sort"] == ["T1", "T2"]
+    assert [t["field"] for t in spec["encoding"]["tooltip"]] == ["team", "pred_final"]
+
+
 def test_ranked_bars_chart_builds_offline():
     # the championship page's projected-points bars: the whole field, sorted
     # descending (first row renders as the top bar), height scales with rows
