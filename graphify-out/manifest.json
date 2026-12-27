@@ -199,9 +199,9 @@
     "semantic_hash": ""
   },
   "AGENTS.md": {
-    "mtime": 1798389730.4814582,
-    "seen": 1798389891.792127,
-    "ast_hash": "136233e6aee63ca98bc9d7269559a7e7",
+    "mtime": 1798390832.79296,
+    "seen": 1798391011.175406,
+    "ast_hash": "1a675cff0ddca20fd04831dcfe158c2e",
     "semantic_hash": ""
   },
   "README.md": {
@@ -271,21 +271,81 @@
     "semantic_hash": ""
   },
   "site/race.js": {
-    "mtime": 1798365239.9966924,
-    "seen": 1798365376.308297,
-    "ast_hash": "461ab751cda880dd6a94b190019c915e",
+    "mtime": 1798390573.8713078,
+    "seen": 1798391011.175384,
+    "ast_hash": "a5d9c044ed667cc87337d228f2c24106",
     "semantic_hash": ""
   },
   "tests/test_static_site.py": {
-    "mtime": 1798365372.5924833,
-    "seen": 1798365376.308309,
-    "ast_hash": "7185b2917dabeaef490b954d127e30e2",
+    "mtime": 1798390832.7852414,
+    "seen": 1798391011.1753962,
+    "ast_hash": "170d94ec10480b67ecf8695bc2b77b35",
     "semantic_hash": ""
   },
   "site/index.html": {
-    "mtime": 1798365194.3511229,
-    "seen": 1798365376.308325,
-    "ast_hash": "e0a2de8df400a0cbd42deb5742499ca9",
+    "mtime": 1798390691.967967,
+    "seen": 1798391011.175413,
+    "ast_hash": "69ca74ceb2c4493a55952948b6b02156",
+    "semantic_hash": ""
+  },
+  "site/championship.js": {
+    "mtime": 1798390759.4261582,
+    "seen": 1798391011.1753778,
+    "ast_hash": "47905e82209d40ff54501ba78588619d",
+    "semantic_hash": ""
+  },
+  "site/common.js": {
+    "mtime": 1798390759.426029,
+    "seen": 1798391011.17538,
+    "ast_hash": "3037b609eac6ee694bf1cf9708cf6477",
+    "semantic_hash": ""
+  },
+  "site/fantasy.js": {
+    "mtime": 1798390801.3711073,
+    "seen": 1798391011.17538,
+    "ast_hash": "104ad1634f53320fca7f7004f67daea0",
+    "semantic_hash": ""
+  },
+  "site/milestones.js": {
+    "mtime": 1798390832.7848454,
+    "seen": 1798391011.175381,
+    "ast_hash": "59048c6cca614de8398c266faf4f1b1c",
+    "semantic_hash": ""
+  },
+  "site/optimizer.js": {
+    "mtime": 1798390691.9329338,
+    "seen": 1798391011.175382,
+    "ast_hash": "b07046c899d82272a57e60a6d5bab9a5",
+    "semantic_hash": ""
+  },
+  "site/qualifying.js": {
+    "mtime": 1798390759.425241,
+    "seen": 1798391011.175383,
+    "ast_hash": "dfaaf73d1591728d2f0c8d40f104ff3c",
+    "semantic_hash": ""
+  },
+  "site/championship.html": {
+    "mtime": 1798390691.9683201,
+    "seen": 1798391011.175411,
+    "ast_hash": "950f68fb0149875557fc969ca25e2756",
+    "semantic_hash": ""
+  },
+  "site/fantasy.html": {
+    "mtime": 1798390691.9685233,
+    "seen": 1798391011.175412,
+    "ast_hash": "7531269b1958902aacf19116615f681d",
+    "semantic_hash": ""
+  },
+  "site/milestones.html": {
+    "mtime": 1798390691.968424,
+    "seen": 1798391011.175414,
+    "ast_hash": "c3f8b31ddbb5fc59ed579d4070a5f5fe",
+    "semantic_hash": ""
+  },
+  "site/qualifying.html": {
+    "mtime": 1798390691.968204,
+    "seen": 1798391011.175415,
+    "ast_hash": "29258c0d683efd63f3381d92377224d7",
     "semantic_hash": ""
   }
 }

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Predicted Formula 1 qualifying order, and how often the predictions are right.">
+<title>F1 qualifying prediction</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="qualifying.js"></script>
+</head>
+<body>
+<header class="site">
+  <span class="name">F1 Race &amp; Grid Predictor</span>
+  <nav aria-label="Predictions">
+    <a href="./">Race</a>
+    <a href="qualifying.html" aria-current="page">Qualifying</a>
+    <a href="championship.html">Championship</a>
+    <a href="milestones.html">Milestones</a>
+    <a href="fantasy.html">Fantasy</a>
+  </nav>
+  <nav id="races" aria-label="Races"></nav>
+</header>
+<main id="main" aria-busy="true">
+  <p class="message">Loading the prediction…</p>
+  <noscript><p class="message">This page needs JavaScript to draw the prediction.</p></noscript>
+</main>
+</body>
+</html>

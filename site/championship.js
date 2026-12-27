@@ -1,0 +1,129 @@
+// The championship page: the projected final standings, and how early past champions were called.
+import { byPosition, callChart, color, footer, h, build, importance, linkSwitch, modelState, modelSwitch, nameTag,
+  openIndex, percent, place, plural, scoreTable, show, sortableTable, start, table, td, th, topThree } from "./common.js";
+
+const MODELS = {
+  blend: { name: "Blended", about: "Averages the totals projected by the other two models." },
+  remaining: { name: "Remaining", about: "Predicts the points still to come and adds them to today's total." },
+  direct: { name: "Direct", about: "Predicts the final total outright." },
+  baseline: { name: "Current pace", about: "Assumes everyone keeps scoring at their average so far." },
+};
+const KINDS = { drivers: "Drivers", constructors: "Constructors" };
+
+const number = (v) => (v === null ? "–" : v.toFixed(Number.isInteger(v) ? 0 : 1));
+const whole = (v) => (v === null ? "–" : String(Math.round(v)));
+
+/** Points scored are solid, points still to come are faded. */
+function standings(data, lane) {
+  const post = data.mode === "post";
+  const order = post ? [...data.entrants].sort((a, b) => a.standing - b.standing) : byPosition(data.entrants, lane);
+  const total = (d) => (post ? d.final_points : d.predictions[lane].points);
+  const top = Math.max(...order.map(total), 1);
+  const width = (points) => `${(78 * Math.max(0, points)) / top}%`;
+  return h("div", null,
+    !post && h("p", { class: "key" }, h("span", { class: "ink" }, "Scored so far"), h("span", { class: "faded" }, "Still to come")),
+    h("dl", { class: "bars standings" }, order.flatMap((d) => [
+      h("dt", null, nameTag(d.name, d)),
+      h("dd", null, h("span", { class: "stack", style: { width: width(total(d)) } },
+        h("i", { style: { width: `${total(d) > 0 ? (100 * d.points) / total(d) : 100}%`, background: color(d) } }),
+        !post && h("i", { class: "faded", style: { flex: 1, background: color(d) } })),
+      post ? number(total(d)) : whole(total(d)))])));
+}
+
+function titlePicks(data, lane, entry) {
+  return topThree({
+    title: "Final top three", heads: ["Champion", "2nd", "3rd"], actual: null, tag: (name) => nameTag(name, entry(name)),
+    picks: data.lanes.map((m) => ({ name: MODELS[m].name, chosen: m === lane,
+      codes: byPosition(data.entrants, m).slice(0, 3).map((d) => d.name) })),
+  });
+}
+
+function pointsTable(data, lane) {
+  const post = data.mode === "post";
+  const drivers = data.championship === "drivers";
+  const columns = [
+    { name: "Place", get: (d) => d.standing, show: place },
+    { name: post ? "Final points" : "Points now", get: (d) => d.points, show: number, high: true },
+    { name: "Points per race", get: (d) => d.points_per_round, show: (v) => v.toFixed(1), high: true },
+    ...(post ? [] : data.lanes.map((m) => ({ name: MODELS[m].name, get: (d) => d.predictions[m].points, show: whole, high: true }))),
+  ];
+  const first = post ? 0 : 3 + data.lanes.indexOf(lane);
+  return sortableTable(drivers ? ["Driver", "Team"] : ["Team"], columns, data.entrants,
+    (d) => [h("th", { scope: "row" }, nameTag(d.name, d)), drivers && td(d.team)].filter(Boolean), first, post);
+}
+
+function record(data, lane, state, entry) {
+  const { summary, seasons, rounds } = data.backtest;
+  const section = h("section", null, h("h2", null, "Track record in past seasons"));
+  if (!summary) {
+    section.append(h("p", null, "There aren't enough complete seasons yet to score the models."));
+    return section;
+  }
+  const name = MODELS[lane].name;
+  const readout = h("p", { class: "readout" }, "Point at or tap a dot to read who was called.");
+  return build(section, null, [
+    h("p", null, `Each of ${plural(seasons.length, "past season")} was replayed: after every race from round ${Math.min(...rounds.map((r) => r.round))} on, `
+      + "the models projected the final table having learned only from earlier seasons. "
+      + "Current pace is the bar to beat."),
+    data.mode === "post" && modelSwitch(MODELS, data.lanes, state),
+    scoreTable(summary, MODELS, lane, [
+      ["Average miss", (m) => m.mae, (v) => `${v.toFixed(1)} points`, Math.min],
+      ["Champion right", (m) => m.champion_hit_rate, percent, Math.max],
+      ["Top three right", (m) => m.podium_hit_rate, percent, Math.max],
+      ["Order match", (m) => m.rank_correlation, (v) => v.toFixed(2), Math.max],
+    ]),
+    h("p", { class: "quiet", style: { marginTop: ".5rem" } },
+      "Order match: 1 means the whole order was right, 0 means no better than chance."),
+    h("h3", { style: { marginTop: "2rem" } }, `When the ${lane === "baseline" ? "current pace" : `${name.toLowerCase()} model`} had the champion right`),
+    callChart({ readout,
+      label: `Champion calls after each round of ${plural(seasons.length, "season")}. The table below sums them up.`,
+      rows: [...seasons].reverse().map((season) => ({ name: String(season.season),
+        calls: rounds.filter((r) => r.season === season.season).map((r) => ({
+          round: r.round, right: r[`${lane}_champion`] === 1,
+          text: `${r.season}, after round ${r.round} (${r.event}): called ${r[`${lane}_top1`]}, `
+            + `${r[`${lane}_champion`] === 1 ? "who took the title" : `but ${r.actual_top1} took the title`}.` })) })) }),
+    table([th("Season"), th("Champion"), th("Calls right", true), th("First right after", true),
+      th("Average miss", true), th("Current pace miss", true)],
+    [...seasons].reverse().map((season) => {
+      const m = season.lanes[lane];
+      return h("tr", null, h("th", { scope: "row" }, season.season), td(nameTag(season.champion, season)),
+        td(percent(m.champion_hit_rate), true),
+        td(m.first_correct_round === null ? "never" : `round ${m.first_correct_round}`, true),
+        td(m.mae.toFixed(1), true), td(season.lanes.baseline.mae.toFixed(1), true));
+    }))]);
+}
+
+start(async () => {
+  const files = await openIndex("championship", "championship");
+  const asked = files.query.get("championship");
+  const kind = Object.hasOwn(KINDS, asked) ? asked : "drivers";
+  const file = files.choose(kind);
+  const data = await files.load(file);
+  files.links(kind, file);
+  const entry = (name) => data.entrants.find((d) => d.name === name);
+  const post = data.mode === "post";
+  const left = data.rounds_total - data.round;
+  const render = () => {
+    const { lane } = state;
+    show(`${data.season} F1 ${KINDS[kind].toLowerCase()}' championship projection`,
+      h("h1", null, `${data.season} ${KINDS[kind].toLowerCase()}’ championship`),
+      linkSwitch("Championship", Object.entries(KINDS).map(([key, name]) => ({ name, here: key === kind,
+        href: `?${new URLSearchParams({ championship: key,
+          ...(files.query.has("race") && { race: files.query.get("race") }),
+          ...(files.query.has("model") && { model: files.query.get("model") }) })}` }))),
+      h("p", null, post
+        ? `The season is over and ${data.actual_champion} took the title. With no races left there is nothing to project, so these are the final standings.`
+        : `Projected final standings after round ${data.round} of ${data.rounds_total} (${data.event}), with ${plural(left, "race")} to go.`),
+      !post && modelSwitch(MODELS, data.lanes, state),
+      h("div", { class: post ? "solo" : "lead" }, standings(data, lane),
+        !post && h("aside", null, titlePicks(data, lane, entry))),
+      h("section", null, h("h2", null, post ? "Final standings" : "Standings and projections"), pointsTable(data, lane)),
+      record(data, lane, state, entry),
+      importance(Object.fromEntries(Object.entries(data.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
+        "How many points worse the projections get when one piece of information is scrambled. "
+        + "The blended model uses both lists.", 1),
+      footer(files.index, `Trained on ${plural(data.training.train_seasons, "earlier season")}.`));
+  };
+  const state = modelState(files.query, MODELS, data, render);
+  render();
+});
