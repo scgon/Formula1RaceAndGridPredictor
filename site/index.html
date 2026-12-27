@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Predicted Formula 1 race results, and how often the predictions are right.">
+<title>F1 race prediction</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="race.js"></script>
+</head>
+<body>
+<header class="site">
+  <span class="name">F1 Race &amp; Grid Predictor</span>
+  <nav id="races" aria-label="Races"></nav>
+</header>
+<main id="main" aria-busy="true">
+  <p class="message">Loading the prediction…</p>
+  <noscript><p class="message">This page needs JavaScript to draw the prediction.</p></noscript>
+</main>
+</body>
+</html>

@@ -2,8 +2,8 @@
 
 Writes, for the latest completed race and the next one on the calendar:
 
-    export/race/index.json          which predictions exist, and when they ran
-    export/race/{year}-{round}.json one race: prediction, backtest, importance
+    site/data/race/index.json          which predictions exist, and when they ran
+    site/data/race/{year}-{round}.json one race: prediction, backtest, importance
 
     python scripts/export_predictions.py
     python scripts/export_predictions.py --season 2025 --rounds 5 6 7
@@ -207,8 +207,8 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, nargs="+", default=None,
                         help="export these rounds instead of the latest and next race "
                              "(replaces the index)")
-    parser.add_argument("--out", type=Path, default=ROOT / "export",
-                        help="output directory (default: export/)")
+    parser.add_argument("--out", type=Path, default=ROOT / "site" / "data",
+                        help="output directory (default: site/data/, where the static site reads it)")
     f1_common.add_verbosity_args(parser)
     f1_common.add_model_cache_args(parser)
     args = parser.parse_args(argv)

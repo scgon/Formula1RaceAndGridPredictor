@@ -10,4 +10,4 @@ data/*
 graphify-out/20??-??-??/
 
 # scripts/export_predictions.py output (built and deployed, never committed)
-export/
+/site/data/
