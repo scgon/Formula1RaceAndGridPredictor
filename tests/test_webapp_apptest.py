@@ -173,6 +173,35 @@ def test_championship_page_first_backtest_season_setting():
 
 
 @pytest.mark.slow
+def test_championship_page_constructors_run():
+    # teams are the entrants here, so the frames have no separate driver
+    # column; the late first backtest round keeps this full Run fast
+    complete = [y for y in wc.bundled_years("championship") if y < datetime.now().year]
+    if not complete:
+        pytest.skip("no completed championship season is bundled")
+    season = max(complete)
+    at = AppTest.from_file(str(PAGES / "page_championship.py"), default_timeout=900)
+    at.run()
+    assert not at.exception
+    at.sidebar.selectbox(key="championship_season").set_value(season)
+    at.sidebar.selectbox(key="championship_championship").set_value(
+        "Constructors' championship")
+    at.run()  # re-render the round/season selectboxes with the chosen season
+    round_labels = [o for o in at.sidebar.selectbox(key="championship_first_backtest").options
+                    if o.startswith("Round ")]
+    at.sidebar.selectbox(key="championship_first_backtest").set_value(round_labels[-2])
+    at.sidebar.selectbox(key="championship_first_season").set_value(str(season))
+    at.sidebar.button(key="championship_run").click()
+    at.run()
+    assert not at.exception and not at.error
+    assert any("Review" in s.value for s in at.subheader)
+    standings = at.dataframe[0].value
+    assert "Team" in standings.columns and "Driver" not in standings.columns
+    # the page rendered past the projected points chart, down to the backtest
+    assert any("First backtest season" in c.value for c in at.caption)
+
+
+@pytest.mark.slow
 def test_extras_page_full_run_on_a_completed_round():
     # a completed extras season: the milestone models resolve to post mode
     # (the round is completed), so the render is fully scored and deterministic
