@@ -1,0 +1,652 @@
+"""Export the pipelines' predictions as JSON for a static site.
+
+    site/data/{race,grid,championship,extras,fantasy}/index.json
+    site/data/{race,grid,fantasy}/{year}-{round}.json
+    site/data/championship/{year}-{round}-{drivers|constructors}.json
+    site/data/extras/{year}-{round}-{milestone}.json
+
+    python scripts/export_predictions.py
+    python scripts/export_predictions.py --only race grid
+    python scripts/export_predictions.py --season 2025 --rounds 12 13
+
+By default each pipeline exports the latest completed round and the next one
+on the calendar. The championship has no next round (a race that has not run
+says nothing about the standings), and the sprint milestones use the latest
+and next sprint weekend instead.
+
+The numbers are the ones the web app shows at its default settings (fast
+profile, default first backtest round, $100M fantasy budget). Each pipeline
+computes everything before it writes anything and writes its index last, so a
+failure leaves that pipeline's previous export usable; the others still run,
+and the script then exits with status 1. Prediction files hold no timestamp:
+unchanged data gives byte-identical files.
+
+`next` is null in an index when there is nothing to predict: the season is
+over, the session has already run, or the prediction needs a qualifying that
+has not run yet.
+"""
+
+import argparse
+import json
+import os
+import sys
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+for _p in (ROOT / "pipelines", ROOT / "webapp"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import fastf1
+import numpy as np
+import pandas as pd
+import sklearn
+
+import f1_common
+import predict_championship
+import predict_extras
+import predict_fantasy
+import predict_grid
+import predict_race
+import webapp_common
+
+#: Bump when a field is renamed, removed or changes meaning.
+SCHEMA_VERSION = 1
+PROFILE = "fast"
+DECIMALS = 4  # enough to reproduce every displayed number; keeps files small
+
+
+def clean(value):
+    """`value` with numpy types unwrapped, floats rounded and NaN as None —
+    JSON has no NaN, and JSON.parse rejects the one Python would write."""
+    if isinstance(value, dict):
+        return {str(key): clean(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean(item) for item in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is None or value is pd.NA or (isinstance(value, float) and not np.isfinite(value)):
+        return None
+    return round(value, DECIMALS) if isinstance(value, float) else value
+
+
+def position(value):
+    """A finishing or grid position as an int, None when there is none."""
+    return None if pd.isna(value) else int(value)
+
+
+def lane_predictions(frames, key, fields):
+    """{driver or team: {lane: {field: value}}} from one frame per lane;
+    `fields` maps each exported name to its column."""
+    result = {}
+    for lane, frame in frames.items():
+        for row in frame.to_dict("records"):
+            result.setdefault(row[key], {})[lane] = {
+                name: position(row[column]) if name == "position" else row[column]
+                for name, column in fields.items()}
+    return result
+
+
+def importances(module, pred, lanes):
+    """Permutation importance per trained lane (the blend trains nothing)."""
+    return {lane: module.importance_frame(pred, lane)[["feature", "importance"]]
+            .to_dict("records") for lane in lanes if lane != "blend"}
+
+
+def training_info(module, **counts):
+    return {"profile": PROFILE, "min_train_rounds": module.MIN_TRAIN_ROUNDS, **counts,
+            # predictions only reproduce exactly on the same version
+            "scikit_learn": sklearn.__version__}
+
+
+def resolve(module, data, year, schedule, rnd, **extra):
+    """The pipeline's own (round, mode, event); rnd=None means the next round."""
+    return module.resolve_target(
+        SimpleNamespace(next=rnd is None, predict_round=rnd, **extra), year, schedule, data)
+
+
+# --- race ---------------------------------------------------------------------
+
+def driver_rows(pred, colors):
+    """One entry per driver in predicted order (of the gain model, or of the
+    direct model when there is no grid), with every lane's prediction."""
+    lanes = [lane for lane in ("gain", "direct", "blend") if lane in pred]
+    predictions = lane_predictions({lane: pred[lane] for lane in lanes}, "driver",
+                                   {"position": "pred_pos", "projected_finish": "pred_finish"})
+    return lanes, [{
+        "driver": row.driver,
+        "team": row.team,
+        "color": colors.get(row.team),
+        "grid": position(row.grid),
+        "finish": position(row.finish),
+        "status": row.status if isinstance(row.status, str) and row.status else None,
+        "predictions": predictions[row.driver],
+    } for row in pred[lanes[0]].itertuples()]
+
+
+def backtest_summary(records):
+    """Season means per lane, with the same definitions as the race page."""
+    if not records:
+        return None
+    frame = pd.DataFrame(records)
+    summary = {}
+    for lane in ("gain", "direct", "blend", "grid"):
+        summary[lane] = {
+            "mae": frame[f"{lane}_mae"].mean(),
+            "podium_hit_rate": frame[f"{lane}_podium"].sum() / (3 * len(frame)),
+            "winner_hit_rate": frame[f"{lane}_winner"].mean(),
+        }
+        if lane != "grid":  # the baseline has no correlation or points columns
+            summary[lane]["rank_correlation"] = frame[f"{lane}_corr"].mean()
+            summary[lane]["podium_points"] = int(frame[f"{lane}_points"].sum())
+    return summary
+
+
+def race_payload(data, year, schedule, *, rnd=None, colors=None):
+    """The JSON document for one race; rnd=None means the next race."""
+    target, mode, event = resolve(predict_race, data, year, schedule, rnd)
+    data, resolved_mode = predict_race.add_upcoming_round(data, year, target, mode, event)
+    features = predict_race.build_features(data)
+    records = predict_race.backtest_records(features, predict_race.MIN_TRAIN_ROUNDS, PROFILE)
+    pred = predict_race.final_predictions(
+        features, target, PROFILE, models="direct" if resolved_mode == "prequali" else "both")
+    lanes, drivers = driver_rows(pred, colors or {})
+    actual = features[(features["round"] == target) & (features["finish"] <= 3)]
+    return clean({
+        "schema_version": SCHEMA_VERSION,
+        "season": year,
+        "round": target,
+        "event": event,
+        # post: already run; pre: grid known; prequali: no grid, direct model only
+        "mode": resolved_mode,
+        # qualifying has run but its results are not published yet
+        "grid_pending": mode == "pre" and resolved_mode == "prequali",
+        "lanes": lanes,
+        "drivers": drivers,
+        "actual_podium": list(actual.sort_values("finish")["driver"]) or None,
+        "backtest": {"summary": backtest_summary(records), "rounds": records},
+        "importance": importances(predict_race, pred, lanes),
+        "training": training_info(
+            predict_race, train_rounds=pred["train"]["round"].nunique(),
+            dataset_rounds=features["round"].nunique(), dataset_rows=len(features)),
+    })
+
+
+# --- qualifying ---------------------------------------------------------------
+
+def grid_summary(records):
+    """Season means per lane, with the same definitions as the qualifying
+    page; the last-qualifying baseline only has an error."""
+    if not records:
+        return None
+    frame = pd.DataFrame(records)
+    summary = {lane: {
+        "mae": frame[f"{lane}_mae"].mean(),
+        "podium_hit_rate": frame[f"{lane}_podium"].sum() / (3 * len(frame)),
+        "pole_hit_rate": frame[f"{lane}_pole"].mean(),
+        "rank_correlation": frame[f"{lane}_corr"].mean(),
+        "pole_points": int(frame[f"{lane}_points"].sum()),
+    } for lane in ("anchor", "direct", "blend")}
+    summary["persistence"] = {"mae": frame["persistence_mae"].mean()}
+    return summary
+
+
+def grid_payload(data, year, schedule, *, rnd=None, colors=None):
+    """The JSON document for one qualifying; rnd=None means the next one."""
+    colors = colors or {}
+    target, mode, event = resolve(predict_grid, data, year, schedule, rnd)
+    if mode == "pre":
+        upcoming = predict_grid.load_upcoming_round(
+            year, target, event, data[data["round"] == data["round"].max()])
+        data = pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
+    features = predict_grid.build_features(data)
+    records = predict_grid.backtest_records(features, predict_grid.MIN_TRAIN_ROUNDS, PROFILE)
+    pred = predict_grid.final_predictions(features, target, PROFILE)
+    lanes = ["anchor", "direct", "blend"]
+    predictions = lane_predictions({lane: pred[lane] for lane in lanes}, "driver",
+                                   {"position": "pred_pos", "projected_position": "pred_score"})
+    pole = features.loc[(features["round"] == target) & (features["quali_pos"] == 1), "driver"]
+    return clean({
+        "schema_version": SCHEMA_VERSION,
+        "season": year,
+        "round": target,
+        "event": event,
+        "mode": mode,  # post: already run; pre: before qualifying
+        "lanes": lanes,
+        "drivers": [{
+            "driver": row.driver,
+            "team": row.team,
+            "color": colors.get(row.team),
+            "last_quali": position(row.quali_pos_last),
+            "quali": position(row.quali_pos),
+            "predictions": predictions[row.driver],
+        } for row in pred["anchor"].itertuples()],
+        "actual_pole": None if pole.empty else pole.iloc[0],
+        "backtest": {"summary": grid_summary(records), "rounds": records},
+        "importance": importances(predict_grid, pred, lanes),
+        "training": training_info(
+            predict_grid, train_rounds=pred["train"]["round"].nunique(),
+            dataset_rounds=features["round"].nunique(), dataset_rows=len(features)),
+    })
+
+
+# --- championship -------------------------------------------------------------
+
+CHAMPIONSHIP_LANES = ("remaining", "direct", "blend", "baseline")
+
+
+def championship_backtest(features, championship, colors):
+    """The leave-one-season-out backtest, which is the same whichever round
+    the standings are projected from."""
+    records = predict_championship.backtest_records(
+        features, predict_championship.MIN_TRAIN_ROUNDS, PROFILE, "both", championship)
+    if not records:
+        return {"summary": None, "seasons": [], "rounds": []}
+    frame = pd.DataFrame(records)
+    entrant = predict_championship.CHAMPIONSHIPS[championship]["entrant"]
+    seasons = []
+    for season, rows in frame.groupby("season"):
+        champion = rows["actual_top1"].iloc[0]
+        team = features.loc[(features["year"] == season) & (features[entrant] == champion),
+                            "team"].iloc[-1]
+        seasons.append({
+            "season": season, "champion": champion, "team": team, "color": colors.get(team),
+            "forecasts": len(rows), "train_seasons": rows["train_seasons"].iloc[0],
+            "lanes": {lane: {
+                "mae": rows[f"{lane}_mae"].mean(),
+                "champion_hit_rate": rows[f"{lane}_champion"].mean(),
+                "first_correct_round": position(
+                    rows.loc[rows[f"{lane}_champion"] == 1, "round"].min()),
+            } for lane in CHAMPIONSHIP_LANES}})
+    return {
+        "summary": {lane: {
+            "mae": frame[f"{lane}_mae"].mean(),
+            "champion_hit_rate": frame[f"{lane}_champion"].mean(),
+            "podium_hit_rate": frame[f"{lane}_podium"].sum() / (3 * len(frame)),
+            "rank_correlation": frame[f"{lane}_corr"].mean(),
+        } for lane in CHAMPIONSHIP_LANES},
+        "seasons": seasons,
+        "rounds": records,
+    }
+
+
+def championship_payload(features, data, year, schedule, championship, *, rnd,
+                         backtest, colors=None):
+    """The JSON document for one championship projected as of round `rnd`."""
+    colors = colors or {}
+    spec = predict_championship.CHAMPIONSHIPS[championship]
+    entrant = spec["entrant"]
+    target, mode, event = resolve(predict_championship, data, year, schedule, rnd,
+                                  min_train_rounds=predict_championship.MIN_TRAIN_ROUNDS)
+    pred = predict_championship.final_predictions(features, year, target, PROFILE, "both",
+                                                  championship)
+    if "error" in pred:
+        raise ValueError(pred["error"])
+    predictions = lane_predictions({lane: pred[lane] for lane in CHAMPIONSHIP_LANES}, entrant,
+                                   {"position": "pred_pos", "points": "pred_final"})
+    actual = pred["remaining"].sort_values(["final", spec["tiebreak"]], ascending=[False, True])
+    return clean({
+        "schema_version": SCHEMA_VERSION,
+        "season": year,
+        "round": target,
+        "event": event,
+        "championship": championship,
+        "mode": mode,  # post: the season is complete; live: still running
+        "rounds_total": int(schedule["RoundNumber"].max()),
+        "lanes": list(CHAMPIONSHIP_LANES),
+        "entrants": [{
+            "name": row[entrant],
+            "team": row["team"],
+            "color": colors.get(row["team"]),
+            "standing": position(row["standings_pos"]),
+            "points": row["points_so_far"],
+            "points_per_round": row["points_per_round"],
+            "final_points": row["final"],
+            "predictions": predictions[row[entrant]],
+        } for row in pred["remaining"].to_dict("records")],
+        "actual_champion": actual.iloc[0][entrant] if mode == "post" else None,
+        "backtest": backtest,
+        "importance": importances(predict_championship, pred, ("remaining", "direct")),
+        "training": training_info(
+            predict_championship, train_seasons=pred["train_seasons"],
+            dataset_seasons=features["year"].nunique(), dataset_rows=len(features)),
+    })
+
+
+# --- milestones ---------------------------------------------------------------
+
+def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, colors=None):
+    """The JSON document for one milestone; rnd=None means the next round.
+    None when the round has nothing to score, such as a race milestone while
+    the qualifying results are not published yet."""
+    colors = colors or {}
+    spec = predict_extras.TARGETS[milestone]
+    target, mode, event = resolve(predict_extras, data, year, schedule, rnd, milestone=milestone)
+    if mode != "post":
+        upcoming = (
+            predict_extras.load_upcoming_round(year, target, event) if mode == "pre"
+            else predict_extras.load_upcoming_round_prequali(
+                year, target, event, data[data["round"] == data["round"].max()]))
+        data = pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
+    features = predict_extras.build_features(data)
+    if milestone == "champion":
+        features = predict_extras.add_championship_columns(
+            features, year, int(schedule["RoundNumber"].max()),
+            predict_extras.season_complete(year, schedule))
+    # before the backtest, which cannot handle a round without candidates
+    pred = predict_extras.final_predictions(features, target, PROFILE, milestone, history)
+    if "error" in pred:
+        print(f"{milestone}, round {target}: {pred['error']}")
+        return None
+    records = predict_extras.backtest_records(
+        features, predict_extras.MIN_TRAIN_ROUNDS, PROFILE, milestone, history)
+    summary = None
+    if records:
+        frame = pd.DataFrame(records)
+        summary = {"rounds_scored": int(frame["hit"].notna().sum()),
+                   "hit_rate": frame["hit"].mean(),
+                   "top3_hit_rate": frame["top3"].mean(),
+                   "baseline_hit_rate": frame["base"].mean(),
+                   "points": int(15 * frame["hit"].sum())}
+    return clean({
+        "schema_version": SCHEMA_VERSION,
+        "season": year,
+        "round": target,
+        "event": event,
+        "milestone": milestone,
+        "label": spec["label"],
+        # post: already run; pre: grid known; prequali: before qualifying
+        "mode": mode,
+        "drivers": [{
+            "driver": row.driver,
+            "team": row.team,
+            "color": colors.get(row.team),
+            "rank": row.pred_rank,
+            "probability": row.probability,
+        } for row in pred["table"].itertuples()],
+        "pick": pred["top1"],
+        "baseline_pick": pred["baseline"],
+        "baseline_rule": spec["baseline_note"],
+        "actual": pred["actual"] or None,  # several for the podium or a tie
+        "backtest": {"summary": summary, "rounds": records},
+        "importance": predict_extras.importance_frame(pred)[["feature", "importance"]]
+        .to_dict("records"),
+        "training": training_info(
+            predict_extras, train_rounds=pred["train_rounds"],
+            dataset_rounds=features["round"].nunique(), dataset_rows=len(features)),
+    })
+
+
+# --- fantasy ------------------------------------------------------------------
+
+def lineup(team):
+    """A roster by name; prices and points per asset are in the boards."""
+    if team is None:
+        return None
+    return {"drivers": [d["name"] for d in team["drivers"]],
+            "constructors": [c["name"] for c in team["constructors"]],
+            **{key: team[key] for key in ("drs", "cost", "remaining", "points", "actual_points")}}
+
+
+def fantasy_payload(data, year, schedule, *, rnd=None, colors=None):
+    """The JSON document for one fantasy round; rnd=None means the next one.
+    `drivers` and `constructors` hold every price and projection, so a page
+    can pick a team for any budget without a model."""
+    colors = colors or {}
+    budget = predict_fantasy.DEFAULT_BUDGET
+    target, mode, event = resolve(predict_fantasy, data, year, schedule, rnd)
+    # the fantasy pipeline reads the race pipeline's frame, loaders included
+    data, resolved_mode = predict_race.add_upcoming_round(data, year, target, mode, event)
+    features = predict_fantasy.build_features(data, year=year)
+    records = predict_fantasy.backtest_records(
+        features, predict_fantasy.MIN_TRAIN_ROUNDS, PROFILE, budget=budget, year=year)
+    pred = predict_fantasy.final_predictions(features, target, PROFILE, budget=budget, year=year)
+    lanes = ["direct", "delta", "blend"]
+    fields = {"points": "pred_points"}
+    drivers = lane_predictions({lane: pred[lane] for lane in lanes}, "driver", fields)
+    teams = lane_predictions({lane: pred[f"c_{lane}"] for lane in lanes}, "team", fields)
+    summary = None
+    if records:
+        frame = pd.DataFrame(records)
+        dream = frame["dream_pts"].sum()
+        summary = {
+            **{f"{name}_points": frame[column].sum() for name, column in (
+                ("model", "model_pts"), ("blend", "blend_pts"),
+                ("baseline", "base_pts"), ("dream", "dream_pts"))},
+            "capture_rate": frame["model_pts"].sum() / dream if dream > 0 else None,
+            "mae": frame["mae"].mean(),
+            "rank_correlation": frame["rank_corr"].mean(),
+        }
+    return clean({
+        "schema_version": SCHEMA_VERSION,
+        "season": year,
+        "round": target,
+        "event": event,
+        "mode": resolved_mode,
+        "grid_pending": mode == "pre" and resolved_mode == "prequali",
+        "budget": budget,
+        # bundled: the official feed had no prices for this round
+        "price_source": ("official" if predict_fantasy.official_price_snapshot(year, target)
+                         else "bundled"),
+        "lanes": lanes,
+        "recommended_lane": pred["main_mode"],
+        "drivers": [{
+            "driver": row.driver, "team": row.team, "color": colors.get(row.team),
+            "price": row.price, "actual_points": row.actual_points,
+            "predictions": drivers[row.driver],
+        } for row in pred["d_board"].itertuples()],
+        "constructors": [{
+            "team": row.team, "color": colors.get(row.team),
+            "price": row.price, "actual_points": row.actual_points,
+            "predictions": teams[row.team],
+        } for row in pred["c_board"].itertuples()],
+        "lineups": {
+            "recommended": lineup(pred["team_optimal"]),
+            "blend": lineup(pred["blend_team"]),
+            "alternatives": [lineup(team) for team in pred["alternatives"]],
+            "archetypes": {name: lineup(pred["archetypes"][name])
+                           for name in ("mega_constructors", "mega_drivers", "max_ppm")},
+            "dream": lineup(pred["actual_dream"]),
+        },
+        "backtest": {"summary": summary, "rounds": records},
+        "importance": importances(predict_fantasy, pred, lanes),
+        "training": training_info(
+            predict_fantasy, train_rounds=pred["train_rounds"],
+            dataset_rounds=features["round"].nunique(), dataset_rows=len(features)),
+    })
+
+
+# --- loading and writing ------------------------------------------------------
+
+def load_season(module, year=None, min_rounds=1):
+    """(year, schedule, data) of the requested season, or of the current one
+    (the previous one until the current season has `min_rounds` rounds)."""
+    requested = year or datetime.now().year
+    for candidate in ([requested] if year else [requested, requested - 1]):
+        schedule = fastf1.get_event_schedule(candidate, include_testing=False)
+        data = module.collect_season(candidate, schedule)
+        if not data.empty and data["round"].nunique() >= min_rounds:
+            return candidate, schedule, data
+    raise SystemExit("not enough race data available")
+
+
+def season_colors(year):
+    return webapp_common.expand_team_aliases(webapp_common._bundled_team_colors(year))
+
+
+def next_round(module, data, year, schedule, **extra):
+    """The upcoming round the pipeline can predict now, None (with its
+    reason printed) when there is none."""
+    try:
+        return resolve(module, data, year, schedule, None, **extra)[0]
+    except SystemExit as reason:
+        print(f"no next prediction: {reason}")
+        return None
+
+
+def write_json(path, payload):
+    """Write via a temporary file, so a reader never sees half a document."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False,
+                              separators=(",", ":")) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def file_name(payload):
+    parts = [str(payload["season"]), f"{payload['round']:02d}"]
+    parts += [payload[key] for key in ("championship", "milestone") if key in payload]
+    return "-".join(parts) + ".json"
+
+
+def write_export(folder, payloads, latest, upcoming):
+    """Write the prediction files, then the index naming them."""
+    for payload in payloads:
+        write_json(folder / file_name(payload), payload)
+    keys = ("season", "round", "event", "championship", "milestone", "mode")
+    index = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "latest": latest,
+        "next": upcoming,
+        "races": [{**{key: p[key] for key in keys if key in p}, "file": file_name(p)}
+                  for p in payloads],
+    }
+    write_json(folder / "index.json", index)
+    return index
+
+
+def export_weekends(kind, module, build, out, year, rounds):
+    """Export the given rounds, or the latest and next one, of a pipeline
+    with one prediction per weekend. Returns the index."""
+    year, schedule, data = load_season(module, year)
+    colors = season_colors(year)
+    latest = int(data["round"].max())
+    payloads = [build(data, year, schedule, rnd=rnd, colors=colors)
+                for rnd in sorted(set(rounds or [latest]))]
+    upcoming = None
+    if not rounds and next_round(module, data, year, schedule) is not None:
+        upcoming = build(data, year, schedule, colors=colors)
+        payloads.append(upcoming)
+    return write_export(out / kind, payloads, None if rounds else file_name(payloads[0]),
+                        file_name(upcoming) if upcoming else None)
+
+
+def export_race(out, year=None, rounds=None):
+    return export_weekends("race", predict_race, race_payload, out, year, rounds)
+
+
+def export_grid(out, year=None, rounds=None):
+    return export_weekends("grid", predict_grid, grid_payload, out, year, rounds)
+
+
+def export_fantasy(out, year=None, rounds=None):
+    return export_weekends("fantasy", predict_fantasy, fantasy_payload, out, year, rounds)
+
+
+def export_championship(out, year=None, rounds=None):
+    """`latest` maps each championship to its file; `next` is always null."""
+    module = predict_championship
+    # a projection needs MIN_TRAIN_ROUNDS completed rounds before its own
+    year, schedule, data = load_season(module, year, module.MIN_TRAIN_ROUNDS + 1)
+    colors = season_colors(year)
+    payloads, latest = [], {}
+    for championship in module.CHAMPIONSHIPS:
+        features = module.load_feature_seasons(year, data, schedule, championship=championship)
+        backtest = championship_backtest(features, championship, colors)
+        for rnd in sorted(set(rounds or [int(data["round"].max())])):
+            payloads.append(championship_payload(features, data, year, schedule, championship,
+                                                 rnd=rnd, backtest=backtest, colors=colors))
+        latest[championship] = file_name(payloads[-1])
+    return write_export(out / "championship", payloads, None if rounds else latest, None)
+
+
+def export_extras(out, year=None, rounds=None):
+    """`latest` and `next` map each milestone to its file, or to null."""
+    year, schedule, data = load_season(predict_extras, year)
+    colors = season_colors(year)
+    history = predict_extras.champion_history(year)
+    completed = set(data["round"])
+    sprints = set(data.loc[data["sprint_quali_pos"].notna(), "round"])
+    payloads, latest, upcoming = [], {}, {}
+    for milestone in predict_extras.TARGETS:
+        sprint = milestone.startswith("sprint_")
+
+        def build(rnd):
+            payload = extras_payload(data, year, schedule, milestone, rnd=rnd, colors=colors,
+                                     history=history if milestone == "champion" else None)
+            if payload is not None:
+                payloads.append(payload)
+            return payload and file_name(payload)
+
+        if rounds:
+            for rnd in sorted(set(rounds)):
+                if not sprint or rnd in sprints or rnd not in completed:
+                    build(rnd)
+            continue
+        eligible = sprints if sprint else completed
+        latest[milestone] = build(int(max(eligible))) if eligible else None
+        rnd = (next_sprint(schedule) if sprint
+               else next_round(predict_extras, data, year, schedule, milestone=milestone))
+        upcoming[milestone] = build(rnd) if rnd is not None else None
+    return write_export(out / "extras", payloads, None if rounds else latest,
+                        None if rounds else upcoming)
+
+
+def next_sprint(schedule):
+    """The next sprint weekend's round, which may not be the next round."""
+    now = f1_common.utc_now()
+    for _, row in schedule.iterrows():
+        race = f1_common.session_utc(row, "Race")
+        if race is not None and race > now and predict_extras.is_sprint_weekend(row):
+            return int(row["RoundNumber"])
+    return None
+
+
+EXPORTS = {
+    "race": export_race,
+    "grid": export_grid,
+    "championship": export_championship,
+    "extras": export_extras,
+    "fantasy": export_fantasy,
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Export predictions as JSON")
+    parser.add_argument("--only", choices=list(EXPORTS), nargs="+", default=list(EXPORTS),
+                        help="export only these pipelines (default: all)")
+    parser.add_argument("--season", type=int, default=None,
+                        help="season year (default: the current season, or the previous "
+                             "one before its first race)")
+    parser.add_argument("--rounds", type=int, nargs="+", default=None,
+                        help="export these rounds instead of the latest and next one "
+                             "(replaces the index)")
+    parser.add_argument("--out", type=Path, default=ROOT / "site" / "data",
+                        help="output directory (default: site/data/, where the static site reads it)")
+    f1_common.add_verbosity_args(parser)
+    f1_common.add_model_cache_args(parser)
+    args = parser.parse_args(argv)
+    f1_common.apply_verbosity(args)
+    f1_common.apply_model_cache(args)
+    predict_race.setup()
+    failed = []
+    for kind in args.only:
+        try:
+            index = EXPORTS[kind](args.out, args.season, args.rounds)
+        except (Exception, SystemExit):  # the pipelines exit on a round they cannot predict
+            traceback.print_exc()
+            failed.append(kind)
+            continue
+        print(f"\nExported to {args.out / kind}:")
+        for race in index["races"]:
+            print(f"  {race['file']}  {race['event']} ({race['mode']})")
+    if failed:
+        sys.exit(f"\nExport failed, previous files kept: {', '.join(failed)}")
+
+
+if __name__ == "__main__":
+    main()

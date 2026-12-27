@@ -51,7 +51,7 @@ The app and the CLI both use the same shared data-loading and training logic, so
 │   └── refresh_data.py            # refresh tracked season CSVs
 ├── tests/                         # pytest suite (unit, data schema, smoke, AppTest)
 ├── .github/workflows/
-│   ├── refresh-data.yml           # scheduled CSV refresh workflow
+│   ├── refresh-data.yml           # scheduled CSV refresh + prediction export
 │   ├── tests.yml                  # CI: runs the test suite on pushes and PRs
 │   └── opencode.yml               # optional /oc or /opencode comment workflow
 ├── data/                          # bundled season CSVs and team_colors.csv
@@ -80,7 +80,7 @@ The project uses fastf1 historical data plus a local cache layer:
   settings, same data) reuses the previously fitted model instead of
   retraining. Safe to delete at any time; `--no-model-cache` opts out
 - `scripts/refresh_data.py` regenerates or updates bundled CSVs when needed
-- The GitHub workflow in `.github/workflows/refresh-data.yml` refreshes the bundled data on a schedule and on code pushes
+- The GitHub workflow in `.github/workflows/refresh-data.yml` refreshes the bundled data on a schedule and on code pushes, then exports the predictions with the static site as a downloadable artifact
 - The web app re-fetches the small event schedule at most every 12 hours rather
   than pinning it for the process lifetime. If a refresh fails, it serves the
   last good schedule and retries on a later rerun.

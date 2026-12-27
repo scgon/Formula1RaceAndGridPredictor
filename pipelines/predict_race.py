@@ -25,9 +25,9 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
-import fastf1
 
 import f1_common as common
+from f1_common import fastf1  # None where it is not installed (see f1_common)
 
 MIN_TRAIN_ROUNDS = common.MIN_TRAIN_ROUNDS
 PRACTICE_BUFFER = timedelta(hours=2)
@@ -841,6 +841,21 @@ def resolve_target(args, year, schedule, data):
     return completed[-1], "post", last_event
 
 
+def add_upcoming_round(data, year, target, mode, event_name):
+    """(data, mode) with an upcoming target round's entrants added, so the
+    round can be predicted; a completed ("post") round is already in `data`.
+    A "pre" round without published qualifying results comes back as
+    "prequali" (see load_upcoming_round_checked)."""
+    if mode == "post":
+        return data, mode
+    fallback = data[data["round"] == data["round"].max()]
+    if mode == "prequali":
+        upcoming = load_upcoming_round_prequali(year, target, event_name, fallback)
+    else:
+        upcoming, mode = load_upcoming_round_checked(year, target, event_name, fallback)
+    return pd.concat([data[data["round"] != target], upcoming], ignore_index=True), mode
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="F1 race result prediction using fastf1 and gradient boosting")
@@ -886,17 +901,7 @@ def main():
             raise SystemExit("no race data available")
 
     target, mode, event_name = resolve_target(args, year, schedule, data)
-    if mode == "prequali":
-        completed_rounds = sorted(data["round"].unique())
-        fallback = data[data["round"] == completed_rounds[-1]]
-        upcoming = load_upcoming_round_prequali(year, target, event_name, fallback)
-        data = pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
-    elif mode == "pre":
-        completed_rounds = sorted(data["round"].unique())
-        fallback = data[data["round"] == completed_rounds[-1]]
-        upcoming, mode = load_upcoming_round_checked(year, target, event_name, fallback)
-        data = pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
-
+    data, mode = add_upcoming_round(data, year, target, mode, event_name)
     features = build_features(data)
     n_rounds = features["round"].nunique()
     print(f"\nDataset: {n_rounds} rounds, {len(features)} driver-race records")

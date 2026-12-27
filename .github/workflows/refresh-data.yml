@@ -5,13 +5,18 @@ name: Refresh bundled season data
 # (500 uncached calls/hour): a fresh container finds bundled data and only
 # ever downloads newly completed rounds. Pushes that touch pipeline code are
 # covered too, so a CSV schema change regenerates the bundle immediately.
+#
+# The export job then runs every pipeline on the refreshed data and uploads
+# the static site (site/ with its site/data/*.json) as the artifact "site".
+# It lives in this workflow because the data commits say [skip ci], so they
+# never start another one. Nothing is published yet.
 
 on:
   schedule:
     - cron: "17 */6 * * *" # every 6 hours (UTC; GitHub may delay peak-time crons)
   push:
     branches: [main]
-    paths: ['pipelines/**', 'scripts/**', 'webapp/**', 'requirements.txt']
+    paths: ['pipelines/**', 'scripts/**', 'webapp/**', 'site/**', 'requirements.txt']
   workflow_dispatch:
     inputs:
       years:
@@ -25,7 +30,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: refresh-data
@@ -35,6 +40,8 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write # commits the CSVs
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -92,3 +99,47 @@ jobs:
             GIT_EDITOR=true git rebase --continue 2>/dev/null || git rebase --abort
           fi
           git push origin main
+
+  export:
+    needs: refresh
+    # A failed refresh means some rounds are missing, not that the rest is
+    # unusable: predict from what there is.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OMP_NUM_THREADS: "1" # faster than several threads for fits this small
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }} # the branch as it is now, with the commit the refresh just made
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Restore fastf1 cache
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: fastf1-${{ github.run_id }}
+          restore-keys: fastf1-
+      # Fitted models are stored by content, so an older copy is safe to
+      # reuse: only fits whose data or code changed run again.
+      - name: Cache fitted models
+        uses: actions/cache@v4
+        with:
+          path: cache/models
+          key: models-${{ hashFiles('data/*.csv', 'pipelines/*.py', 'requirements.txt') }}
+          restore-keys: models-
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Export predictions
+        run: python -u scripts/export_predictions.py --quiet
+      # Only after a complete export: a page without its data would be broken.
+      - name: Upload the site
+        uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: site
+          if-no-files-found: error
+          retention-days: 7

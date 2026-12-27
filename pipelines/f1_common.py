@@ -35,9 +35,31 @@ import joblib
 import numpy as np
 from numpy.typing import ArrayLike
 import pandas as pd
-import fastf1
-from fastf1.exceptions import DataNotLoadedError, ErgastError, RateLimitExceededError
-from requests.exceptions import RequestException
+
+# fastf1 (and requests, which it brings) is only needed to download sessions.
+# The custom-race pipeline reads bundled CSVs alone and also runs in the
+# browser (Pyodide), where neither is installed: there `fastf1` is None and
+# the exception names are placeholders nothing raises.
+try:
+    import fastf1
+    from fastf1.exceptions import DataNotLoadedError, ErgastError, RateLimitExceededError
+    from requests.exceptions import RequestException
+except ModuleNotFoundError as exc:
+    if exc.name not in ("fastf1", "requests"):
+        raise  # fastf1 is installed but broken: don't hide it
+    fastf1 = None
+
+    class DataNotLoadedError(Exception):
+        """Placeholder for fastf1's exception."""
+
+    class ErgastError(Exception):
+        """Placeholder for fastf1's exception."""
+
+    class RateLimitExceededError(Exception):
+        """Placeholder for fastf1's exception."""
+
+    class RequestException(Exception):
+        """Placeholder for requests' exception."""
 
 # sklearn is imported inside the functions that use it, never at module level:
 # it is by far the slowest import here, and every web-app page (the homepage
@@ -336,6 +358,8 @@ TUNE_RANDOM_STATE = 42
 def setup() -> None:
     CACHE_DIR.mkdir(exist_ok=True)
     DATA_DIR.mkdir(exist_ok=True)
+    if fastf1 is None:
+        return
     fastf1.Cache.enable_cache(str(CACHE_DIR))
     try:
         fastf1.logger.set_log_level("WARNING")

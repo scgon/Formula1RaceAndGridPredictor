@@ -1,0 +1,139 @@
+// The race page: the predicted finishing order against the grid and the result.
+import { byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+  openIndex, orderChart, percent, place, plural, projectionChart, scoreTable, show, sortableTable, start,
+  table, td, th, topThree } from "./common.js";
+
+const MODELS = {
+  blend: { name: "Blended", about: "Averages the finishes projected by the other two models." },
+  gain: { name: "Gain", about: "Predicts places won or lost from the starting grid." },
+  direct: { name: "Direct", about: "Predicts the finishing place outright." },
+  grid: { name: "Grid order", about: "Assumes everyone finishes where they start." },
+};
+
+const EXPLAIN = {
+  post: "This race has been run. The models learned only from the races before it, so this is a fair test.",
+  pre: "Qualifying is done. The grid shown is the qualifying order, so any grid penalties are not included.",
+  prequali: "Qualifying hasn't happened yet, so there is no grid. The direct model predicts alone, from season form and any practice data available.",
+  pending: "Qualifying is done but its results aren't published yet. Until they are, the direct model predicts alone, without a grid.",
+};
+
+const retired = (d) => d.status !== null && !/^(finished|lapped|\+)/i.test(d.status);
+
+function describe(d, lane) {
+  const p = d.predictions[lane];
+  const parts = [`${d.driver}, ${d.team}:`];
+  if (d.grid !== null) parts.push(`starts ${place(d.grid)},`);
+  parts.push(`predicted ${place(p.position)} (projected ${p.projected_finish.toFixed(1)})`);
+  if (d.finish !== null) parts.push(`${retired(d) ? "retired, classified" : "finished"} ${place(d.finish)}`);
+  else if (d.status) parts.push(d.status.toLowerCase());
+  return parts.join(" ").replace(/\) (.+)$/, "), $1") + ".";
+}
+
+function chart(race, lane, readout) {
+  if (race.mode === "prequali")
+    return projectionChart({ drivers: race.drivers, lane, readout, describe,
+      value: (d) => d.predictions[lane].projected_finish,
+      label: "Projected finish of every driver. The table below has the same numbers." });
+  const finished = race.mode === "post";
+  return orderChart({ drivers: race.drivers, lane, finished, from: "grid", to: "finish", boxes: true, readout, describe,
+    heads: ["Grid", "Predicted", "Result"], cuts: [[3, "podium"], [10, "points"]],
+    note: (d) => retired(d) && "retired",
+    label: `Starting grid and predicted order${finished ? " against the result" : ""}. The table below has the same numbers.` });
+}
+
+const podiumPicks = (race, lane) => topThree({
+  title: "Podium picks", heads: ["1st", "2nd", "3rd"], actual: race.actual_podium,
+  tag: (code) => driverTag(race, code),
+  picks: race.lanes.map((m) => ({ name: MODELS[m].name, chosen: m === lane && race.lanes.length > 1,
+    codes: byPosition(race.drivers, m).slice(0, 3).map((d) => d.driver) })),
+  note: { title: "On the podium, wrong place", key: "✓ right place, ~ on the podium in another place" },
+});
+
+function raceTable(race, lane) {
+  const post = race.mode === "post";
+  const miss = (d) => (d.finish === null ? null : Math.abs(d.predictions[lane].position - d.finish));
+  const columns = [
+    ...race.lanes.map((m) => ({ name: MODELS[m].name, get: (d) => d.predictions[m].position, show: place })),
+    race.lanes.length === 1 && { name: "Projected finish", get: (d) => d.predictions[lane].projected_finish, show: (v) => v.toFixed(1) },
+    race.mode !== "prequali" && { name: "Grid", get: (d) => d.grid, show: place },
+    post && { name: "Result", get: (d) => d.finish, show: (v, d) =>
+      (v === null ? d.status ?? "–" : retired(d) ? `${place(v)} (${d.status.toLowerCase()})` : place(v)) },
+    post && { name: `${MODELS[lane].name} off by`, get: miss, show: (v) =>
+      (v === null ? "–" : v === 0 ? h("span", { class: "right" }, "exact") : String(v)) },
+  ].filter(Boolean);
+  return sortableTable(["Driver", "Team"], columns, race.drivers,
+    (d) => [h("th", { scope: "row" }, driverTag(race, d.driver)), td(d.team)],
+    post ? columns.length - 2 : race.lanes.indexOf(lane));
+}
+
+function record(race, lane) {
+  const { summary, rounds } = race.backtest;
+  const section = h("section", null, h("h2", null, "Track record this season"));
+  if (!summary) {
+    section.append(h("p", null, "There aren't enough completed races yet to score the models."));
+    return section;
+  }
+  const early = rounds.filter((r) => Math.min(r.gain_train_rounds, r.direct_train_rounds) < 2);
+  const name = MODELS[lane].name;
+  const series = [{ name: `${name} model`, get: (r) => r[`${lane}_mae`], cls: "" },
+    { name: "Grid order", get: (r) => r.grid_mae, cls: "base" }];
+  const readout = h("p", { class: "readout" }, "Point at or tap a race to read its numbers.");
+  return build(section, null, [
+    h("p", null, `Scored over ${plural(rounds.length, "race")}, each predicted using only the races before it. `
+      + "Grid order is the bar to beat."),
+    scoreTable(summary, MODELS, lane, [
+      ["Average miss", (m) => m.mae, (v) => `${v.toFixed(2)} places`, Math.min],
+      ["Winner right", (m) => m.winner_hit_rate, percent, Math.max],
+      ["Podium drivers right", (m) => m.podium_hit_rate, percent, Math.max],
+      ["Podium points", (m) => m.podium_points ?? null, String, Math.max],
+      ["Order match", (m) => m.rank_correlation ?? null, (v) => v.toFixed(2), Math.max],
+    ]),
+    h("p", { class: "quiet", style: { marginTop: ".5rem" } },
+      "Podium points: 15 for each driver in the right podium place, 5 for the right driver in the wrong place. "
+      + "Order match: 1 means the whole order was right, 0 means no better than chance."),
+    early.length > 0 && h("p", { class: "quiet" },
+      `Round ${early.map((r) => r.round).join(", ")} had only one race to learn from, so the models could do no more than repeat the grid.`),
+    h("h3", { style: { marginTop: "2rem" } }, "Average miss by race, in places"),
+    lineKey(series), readout,
+    lineChart({ rounds, series, readout,
+      label: `Average miss by race: ${name} model against grid order. The race by race table has the same numbers.`,
+      describe: (r) => `Round ${r.round}, ${r.event}: ${name.toLowerCase()} model off by ${r[`${lane}_mae`].toFixed(2)}, grid order by ${r.grid_mae.toFixed(2)}.` }),
+    h("details", null, h("summary", null, `${name} model, race by race`),
+      table([th("Round", true), th("Race"), th("Average miss", true), th("Grid order miss", true),
+        th("Predicted winner"), th("Actual winner"), th("Podium drivers right", true), th("Podium points", true)],
+      rounds.map((r) => h("tr", null, td(r.round, true), td(r.event),
+        td(r[`${lane}_mae`].toFixed(2), true), td(r.grid_mae.toFixed(2), true),
+        td([driverTag(race, r[`${lane}_top1`]), r[`${lane}_top1`] === r.actual_top1 && h("span", { class: "right" }, " ✓")]),
+        td(driverTag(race, r.actual_top1)),
+        td(`${r[`${lane}_podium`]} of 3`, true), td(r[`${lane}_points`], true)))))]);
+}
+
+start(async () => {
+  const files = await openIndex("race");
+  const file = files.choose();
+  const race = await files.load(file);
+  files.links(undefined, file);
+  const render = () => {
+    const { lane } = state;
+    const readout = h("p", { class: "readout" }, "Point at or tap a driver to follow them.");
+    show(`${race.event} ${race.season}: F1 race prediction`,
+      h("h1", null, race.event),
+      h("p", null, `${race.season} season, round ${race.round}. `, EXPLAIN[race.grid_pending ? "pending" : race.mode]),
+      files.index.latest && !files.index.next && h("p", { class: "notice" },
+        "There's no upcoming race to predict. The next prediction appears once a new season's first race has been run, because the models need a race to learn from."),
+      race.training.train_rounds < 2 && h("p", { class: "notice" },
+        "Only one race has been run this season, so the models can do little more than repeat the starting order."),
+      modelSwitch(MODELS, race.lanes, state),
+      h("div", { class: "lead" }, h("div", null, readout, chart(race, lane, readout)),
+        h("aside", null, podiumPicks(race, lane))),
+      h("section", null, h("h2", null, race.mode === "post" ? "Predictions against the result" : "Full prediction"),
+        raceTable(race, lane)),
+      record(race, lane),
+      importance(Object.fromEntries(Object.entries(race.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
+        "How many places worse the predictions get when one piece of information is scrambled. "
+        + "The blended model uses both lists."),
+      footer(files.index, `Trained on ${plural(race.training.train_rounds, "race")} from ${race.season}.`));
+  };
+  const state = modelState(files.query, MODELS, race, render);
+  render();
+});
