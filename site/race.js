@@ -1,7 +1,7 @@
 // The race page: the predicted finishing order against the grid and the result.
 import { asphalt, byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
-  openIndex, orderChart, percent, place, plural, projectionChart, scoreTable, show, sortableTable, start,
-  table, td, th, tooEarly, topThree } from "./common.js";
+  openerNotice, openIndex, orderChart, percent, place, plural, projectionChart, scoreTable, show, sortableTable, start,
+  table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the finishes projected by the other two models." },
@@ -79,7 +79,7 @@ function record(race, lane) {
     { name: "Grid order", get: (r) => r.grid_mae, cls: "base" }];
   const readout = h("p", { class: "readout" }, "Point at or tap a race to read its numbers.");
   return build(section, null, [
-    h("p", null, `Scored over ${plural(rounds.length, "race")}, each predicted using only the races before it. `
+    h("p", null, `Scored over ${plural(rounds.length, "race")}, each predicted using only the races before it${withPrevious(race) ? `, those of ${race.season - 1} included` : ""}. `
       + "Grid order is the bar to beat."),
     scoreTable(summary, MODELS, lane, [
       ["Average miss", (m) => m.mae, (v) => `${v.toFixed(2)} places`, Math.min],
@@ -112,7 +112,7 @@ start(async () => {
   const files = await openIndex("race");
   const file = files.choose();
   if (!file) return tooEarly(files, "Race");
-  const race = await files.load(file);
+  const race = await files.load(files.trained(file));
   files.picker(undefined, file);
   const render = () => {
     const { lane } = state;
@@ -121,10 +121,12 @@ start(async () => {
       asphalt(h("h1", null, race.event),
       h("p", null, `${race.season} season, round ${race.round}. `, EXPLAIN[race.grid_pending ? "pending" : race.mode]),
       files.isLast(undefined, file) && h("p", { class: "notice" },
-        "There's no upcoming race to predict. The next prediction appears once a new season's first race has been run, because the models need a race to learn from."),
+        "There's no upcoming race to predict. The next prediction appears once the first practice of a new season has begun."),
       race.training.train_rounds < 2 && h("p", { class: "notice" },
         "The models had only one race of this season to learn from, so they could do little more than repeat the starting order."),
+      openerNotice(race),
       modelSwitch(MODELS, race.lanes, state),
+      files.seasonSwitch(file, race),
       h("div", { class: "lead" }, h("div", null, readout, chart(race, lane, readout)),
         h("aside", null, podiumPicks(race, lane)))),
       h("section", null, h("h2", null, race.mode === "post" ? "Predictions against the result" : "Full prediction"),
@@ -133,7 +135,7 @@ start(async () => {
       importance(Object.fromEntries(Object.entries(race.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
         "How many places worse the predictions get when one piece of information is scrambled. "
         + "The blended model uses both lists."),
-      footer(files.index, `Trained on ${plural(race.training.train_rounds, "race")} from ${race.season}.`));
+      footer(files.index, trainedOn(race.training, "race")));
   };
   const state = modelState(files.query, MODELS, race, render);
   render();

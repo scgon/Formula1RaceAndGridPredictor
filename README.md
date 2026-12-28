@@ -243,12 +243,15 @@ Common flags:
 --models {both,anchor,direct,blend}    # grid pipeline
 --models {both,remaining,direct,blend} # championship pipeline
 --models {both,delta,direct,blend}     # fantasy pipeline
+--train-seasons {auto,one,both}         # race and grid pipelines, see below
 --refresh
 --min-train-rounds N
 --no-model-cache
 -q, --quiet
 -v, --verbose
 ```
+
+`--train-seasons` chooses what the race and grid models learn from: `one` uses only the season's rounds before the predicted one, `both` adds the whole previous season. `auto` (default) uses both for qualifying, and for the race only up to round 6. The previous season is what makes round 1 predictable. The web app has the same choice in its sidebar (*Training seasons*), the static site as a *Trained on* switch.
 
 The custom-race pipeline has its own small flag set (it never downloads a
 session and always trains both models):
@@ -571,7 +574,7 @@ The project includes a `TODO.md` with the active backlog, including ideas such a
 - weather and track-condition features
 - prediction uncertainty ranges (quantile models or conformal intervals)
 - conditioning the position models on the first-DNF classifier
-- cross-season training for the race and grid pipelines
+- cross-season training for the race and grid pipelines (done: the previous season, `--train-seasons`)
 - rookie / driver-change handling (done: driver history keyed on three-letter code; rounds-before experience feature)
 - circuit-type features (done: 4-way venue clustering with fixed categorical encoding)
 - recency-weighted training (done: exponential decay sample_weight with per-pipeline half-lives)

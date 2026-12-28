@@ -110,6 +110,29 @@ def test_quali_page_full_run_on_a_completed_round():
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("page, kind", [("page_race.py", "race"), ("page_quali.py", "grid")])
+def test_first_round_runs_on_the_previous_season(page, kind):
+    at = AppTest.from_file(str(PAGES / page), default_timeout=900)
+    at.run()
+    target = at.sidebar.selectbox(key=f"{kind}_target")
+    first = next(o for o in target.options if o.startswith("Round 1 "))
+    if "(completed)" not in first:
+        pytest.skip("the season has not started")
+    target.set_value(first)
+    at.sidebar.button(key=f"{kind}_run").click()
+    at.run()
+    assert not at.exception and not at.error
+    year = at.sidebar.selectbox(key=f"{kind}_season").value
+    assert any(f"from {year - 1}." in c.value for c in at.caption)
+    # one season has nothing before round 1: a clear message, no crash
+    at.sidebar.selectbox(key=f"{kind}_train_seasons").set_value("This season only")
+    at.sidebar.button(key=f"{kind}_run").click()
+    at.run()
+    assert not at.exception
+    assert any("no earlier round this season" in e.value for e in at.error)
+
+
+@pytest.mark.slow
 def test_championship_page_full_run_on_a_completed_season():
     # a completed season: the forecast resolves to post mode (the final
     # standings are known), so the render is fully scored and deterministic
