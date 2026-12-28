@@ -306,17 +306,18 @@ export function topThree({ title, heads, picks, actual, tag, note }) {
 // --- track record --------------------------------------------------------------
 
 /** One row per model. Columns are [name, get, show, Math.min or Math.max];
-    the best value of each is bold. */
+    the best value of each is purple, as on the timing screens. */
 export function scoreTable(summary, models, lane, columns) {
   const scored = columns.map(([name, get, show, pick]) => [name, get, show,
     pick(...Object.values(summary).map(get).filter((v) => v !== null))]);
-  return table([th("Model"), scored.map(([name]) => th(name, true))].flat(),
+  return h("div", null, table([th("Model"), scored.map(([name]) => th(name, true))].flat(),
     Object.keys(models).filter((m) => summary[m]).map((m) =>
       h("tr", { class: m === lane && "chosen" }, h("th", { scope: "row" }, models[m].name),
         scored.map(([, get, show, best]) => {
           const value = get(summary[m]);
-          return td(value === null ? "–" : value === best ? h("strong", null, show(value)) : show(value), true);
-        }))));
+          return td(value === null ? "–" : value === best ? h("strong", { class: "best" }, show(value)) : show(value), true);
+        })))),
+  h("p", { class: "quiet", style: { marginTop: ".5rem" } }, "Purple marks the best in each column."));
 }
 
 /** A line per series over the season's rounds. Series are {name, get, cls};
@@ -449,6 +450,9 @@ export function footer(index, trained) {
     + `${trained} An unofficial fan project, not associated with Formula 1.`);
 }
 
+/** The top of a page, drawn as track up to the kerb. */
+export const asphalt = (...content) => h("div", { class: "asphalt" }, content);
+
 /** Fills the page, keeping the reader's place when they switch something. */
 export function show(title, ...content) {
   document.title = title;
@@ -471,13 +475,19 @@ const raceId = (entry) => `${entry.season}-${String(entry.round).padStart(2, "0"
 /** The predictions of a pipeline as its index lists them. `group` is the
     index field that splits them (championship, milestone), if any. */
 export async function openIndex(folder, group) {
-  const index = await load(`${folder}/index.json`);
   const query = new URLSearchParams(location.search);
+  const current = await load(`${folder}/index.json`);
+  // the previous season is only loaded for a reader who asks for it
+  const asked = query.get("race")?.split("-")[0] ?? query.get("season");
+  const archived = Boolean(current.previous) && asked === String(current.previous);
+  const base = archived ? `previous/${folder}` : folder;
+  const index = archived ? await load(`${base}/index.json`) : current;
   const named = (which, value) => (group ? index[which]?.[value] : index[which]) ?? null;
   const entries = (value) => index.races.filter((r) => !group || r[group] === value);
   return {
     index, query, entries,
-    next: (value) => named("next", value),
+    /** What a link needs to stay in the season shown. */
+    season: archived ? { season: index.season } : {},
     /** The race asked for in the address, else the next one, else the latest. */
     choose(value) {
       const list = entries(value);
@@ -485,17 +495,51 @@ export async function openIndex(folder, group) {
       return list.find((r) => raceId(r) === query.get("race"))?.file
         ?? named("next", value) ?? named("latest", value) ?? list.at(-1)?.file ?? null;
     },
-    load: (file) => load(`${folder}/${file}`),
-    /** Links to the other races, in the page header. */
-    links(value, file) {
-      const list = entries(value);
-      document.getElementById("races").replaceChildren(...(list.length < 2 ? [] : list).map((r) =>
-        h("a", { href: `?${new URLSearchParams({ ...(group && { [group]: value }), race: raceId(r) })}`,
-          "aria-current": r.file === file && "page" },
-        r.file === named("next", value) ? `Next: ${r.event}`
-          : r.file === named("latest", value) ? `Latest: ${r.event}` : r.event)));
+    load: (file) => load(`${base}/${file}`),
+    /** Whether `file` is the latest one while there is no next one to show. */
+    isLast: (value, file) => !archived && file === named("latest", value) && !named("next", value),
+    /** The choice of season and race in the page header, newest first. */
+    picker(value, file, label = "Race") {
+      const list = entries(value).sort((a, b) => b.season - a.season || b.round - a.round);
+      const at = list.findIndex((r) => r.file === file);
+      const href = (r) => {
+        const next = new URLSearchParams(query);
+        next.set("race", raceId(r));
+        next.delete("season"); // the race says it
+        return `?${next}`;
+      };
+      const years = [current.season, current.previous].filter(Boolean);
+      const seasons = years.length > 1 && [
+        h("label", { for: "season-choice" }, "Season"),
+        h("select", { id: "season-choice", class: "year", autocomplete: "off", onchange: (e) => {
+          const next = new URLSearchParams(query);
+          next.delete("race");
+          next.delete("season");
+          if (Number(e.target.value) !== current.season) next.set("season", e.target.value);
+          location.search = `?${next}`;
+        } }, years.map((year) => h("option", { value: year, selected: year === index.season }, year)))];
+      const step = (r, text, sign) => (r
+        ? h("a", { class: "step", href: href(r), "aria-label": `${text}: ${r.event}`, title: r.event }, sign)
+        : h("span", { class: "step", "aria-hidden": "true" }, sign));
+      document.getElementById("races").replaceChildren(...[seasons || [], list.length < 2 ? [] : h("span", { class: "races" },
+        h("label", { for: "race-choice" }, label),
+        step(list[at + 1], "Previous race", "‹"),
+        // off: the browser must not restore an old choice on the way back
+        h("select", { id: "race-choice", autocomplete: "off",
+          onchange: (e) => { location.search = href(list[e.target.selectedIndex]); } },
+        list.map((r) => h("option", { selected: r.file === file }, `${r.round}. ${r.event}`
+          + (r.file === named("next", value) ? " (next)" : !archived && r.file === named("latest", value) ? " (latest)" : "")))),
+        step(list[at - 1], "Next race", "›"))].flat());
     },
   };
+}
+
+/** The start of a season, before there is anything to predict from. */
+export function tooEarly({ index, picker }, title) {
+  picker(null, null);
+  show(`${title}: F1 predictions`, asphalt(h("h1", null, title),
+    h("p", null, `There is no ${index.season} prediction yet. The models first need some of this season's races to learn from. `
+      + `Predictions start by round ${index.first_round}.`)), footer(index, ""));
 }
 
 /** The chosen model, kept in the address; `render` redraws the page. */
@@ -523,7 +567,7 @@ export function start(page) {
     console.error(error);
     const box = document.getElementById("main");
     box.removeAttribute("aria-busy");
-    box.replaceChildren(h("p", { class: "message", role: "alert" },
-      "The prediction couldn't be loaded. Reload the page to try again."));
+    box.replaceChildren(asphalt(h("p", { class: "message", role: "alert" },
+      "The prediction couldn't be loaded. Reload the page to try again.")));
   });
 }

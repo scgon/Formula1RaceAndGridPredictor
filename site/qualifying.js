@@ -1,7 +1,7 @@
 // The qualifying page: the predicted order against the last qualifying and the result.
-import { byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+import { asphalt, byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
   openIndex, orderChart, percent, place, plural, scoreTable, show, sortableTable, start,
-  table, td, th, topThree } from "./common.js";
+  table, td, th, tooEarly, topThree } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the positions projected by the other two models." },
@@ -62,7 +62,7 @@ function qualiTable(data, lane) {
 
 function record(data, lane) {
   const { summary, rounds } = data.backtest;
-  const section = h("section", null, h("h2", null, "Track record this season"));
+  const section = h("section", null, h("h2", null, `Track record in ${data.season}`));
   if (!summary) {
     section.append(h("p", null, "There aren't enough completed rounds yet to score the models."));
     return section;
@@ -105,19 +105,20 @@ function record(data, lane) {
 start(async () => {
   const files = await openIndex("grid");
   const file = files.choose();
+  if (!file) return tooEarly(files, "Qualifying");
   const data = await files.load(file);
-  files.links(undefined, file);
+  files.picker(undefined, file);
   const render = () => {
     const { lane } = state;
     const readout = h("p", { class: "readout" }, "Point at or tap a driver to follow them.");
     show(`${data.event} ${data.season}: F1 qualifying prediction`,
-      h("h1", null, data.event),
+      asphalt(h("h1", null, data.event),
       h("p", null, `Qualifying, ${data.season} season, round ${data.round}. `, EXPLAIN[data.mode]),
-      files.index.latest && !files.index.next && h("p", { class: "notice" },
+      files.isLast(undefined, file) && h("p", { class: "notice" },
         "There's no upcoming qualifying to predict right now, so this is the latest one."),
       modelSwitch(MODELS, data.lanes, state),
       h("div", { class: "lead" }, h("div", null, readout, chart(data, lane, readout)),
-        h("aside", null, polePicks(data, lane))),
+        h("aside", null, polePicks(data, lane)))),
       h("section", null, h("h2", null, data.mode === "post" ? "Predictions against the result" : "Full prediction"),
         qualiTable(data, lane)),
       record(data, lane),

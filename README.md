@@ -164,7 +164,7 @@ The app has seven pages:
 
 ### Predictions site
 
-The static site in `site/` shows the latest predictions of every pipeline. Its custom race page runs the same Python pipeline in your browser. To view it locally:
+The static site in `site/` shows every pipeline's predictions for each race of this season and the previous one, chosen from the lists in the header. Its custom race page runs the same Python pipeline in your browser. To view it locally:
 
 ```bash
 python scripts/export_predictions.py   # predictions and data -> site/data/

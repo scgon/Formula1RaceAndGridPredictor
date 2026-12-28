@@ -1,5 +1,5 @@
 // The milestones page: all eight calls at a glance, or one of them in full.
-import { callChart, color, driverTag, footer, h, build, importance, linkSwitch, openIndex, percent, plural,
+import { asphalt, callChart, color, driverTag, footer, h, build, importance, linkSwitch, openIndex, percent, plural,
   show, start, table, td, th } from "./common.js";
 
 const MILESTONES = {
@@ -20,7 +20,8 @@ const EXPLAIN = {
 };
 
 const chance = (p) => (p > 0 && p < 0.001 ? "<0.1%" : `${(100 * p).toFixed(p < 0.0995 ? 1 : 0)}%`);
-const link = (key, query) => `?${new URLSearchParams({ milestone: key, ...(query?.has("race") && { race: query.get("race") }) })}`;
+const link = (key, { query, season }) => `?${new URLSearchParams({ milestone: key,
+  ...(query.has("race") ? { race: query.get("race") } : season) })}`;
 const right = (data) => data.actual?.includes(data.pick);
 
 function outcome(data) {
@@ -31,17 +32,18 @@ function outcome(data) {
 
 /** Every milestone's latest or next call in one table. */
 async function overview(files) {
+  files.picker(null, null);
   const listed = Object.keys(MILESTONES).map((key) => files.choose(key)).filter(Boolean);
   const all = await Promise.all(listed.map(files.load));
   show("F1 milestone predictions",
-    h("h1", null, "Milestones"),
-    h("p", null, "Eight small models, each answering one question about a race weekend. Choose one to see every driver's chances and how often it is right."),
+    asphalt(h("h1", null, "Milestones"),
+    h("p", null, "Eight small models, each answering one question about a race weekend. Choose one to see every driver's chances and how often it is right.")),
     h("section", { class: "near" }, table(
       [th("Milestone"), th("Race"), th("Pick"), th("Chance", true), th("Result"), th("Right so far", true), th("Simple rule", true)],
       all.map((data) => {
         const { summary } = data.backtest;
         return h("tr", null,
-          h("th", { scope: "row" }, h("a", { href: link(data.milestone) }, MILESTONES[data.milestone].name)),
+          h("th", { scope: "row" }, h("a", { href: link(data.milestone, files) }, MILESTONES[data.milestone].name)),
           td(data.event.replace(/ Grand Prix$/, "")),
           td([driverTag(data, data.pick), right(data) && h("span", { class: "right" }, " ✓")]),
           td(chance(data.drivers[0].probability), true), td(outcome(data)),
@@ -78,7 +80,7 @@ function verdict(data) {
 
 function record(data) {
   const { summary, rounds } = data.backtest;
-  const section = h("section", null, h("h2", null, "Track record this season"));
+  const section = h("section", null, h("h2", null, `Track record in ${data.season}`));
   if (!rounds.length) {
     section.append(h("p", null, "There aren't enough completed rounds yet to score this model."));
     return section;
@@ -116,24 +118,24 @@ function record(data) {
 async function detail(files, key) {
   const file = files.choose(key);
   const title = h("h1", null, MILESTONES[key].name);
-  const others = linkSwitch("Milestone", [{ name: "All", href: "milestones.html" },
-    ...Object.entries(MILESTONES).map(([k, { name }]) => ({ name, here: k === key, href: link(k, files.query) }))]);
+  const others = linkSwitch("Milestone", [{ name: "All", href: `milestones.html${files.season.season ? `?${new URLSearchParams(files.season)}` : ""}` },
+    ...Object.entries(MILESTONES).map(([k, { name }]) => ({ name, here: k === key, href: link(k, files) }))]);
   if (!file) {
-    show(`${MILESTONES[key].name}: F1 milestone prediction`, title, others,
-      h("p", { class: "message" }, "There is no prediction for this milestone yet."), footer(files.index, ""));
+    show(`${MILESTONES[key].name}: F1 milestone prediction`, asphalt(title, others,
+      h("p", { class: "message" }, "There is no prediction for this milestone yet.")), footer(files.index, ""));
     return;
   }
   const data = await files.load(file);
-  files.links(key, file);
+  files.picker(key, file);
   const champion = key === "champion";
   show(`${MILESTONES[key].name}, ${data.event} ${data.season}: F1 milestone prediction`,
-    title, others,
+    asphalt(title, others,
     h("p", null, champion
       ? `Who takes the ${data.season} title, as seen going into round ${data.round} (${data.event}).`
       : `${data.event}, ${data.season} season, round ${data.round}. `, !champion && EXPLAIN[data.mode]),
-    data.mode === "post" && !files.next(key) && h("p", { class: "notice" },
+    files.isLast(key, file) && h("p", { class: "notice" },
       "There's no upcoming prediction for this milestone right now, so this is the latest one."),
-    h("div", { class: "lead" }, h("div", null, h("h2", null, "Chances"), chances(data)), h("aside", null, verdict(data))),
+    h("div", { class: "lead" }, h("div", null, h("h2", null, "Chances"), chances(data)), h("aside", null, verdict(data)))),
     record(data),
     data.importance.length > 0 && importance({ "": data.importance },
       "How much worse the chances fit what happened when one piece of information is scrambled (rise in log loss).", 3),

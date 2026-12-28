@@ -1,6 +1,6 @@
 // The custom race page: the reader sets the grid of a past race, and the
 // project's own pipeline predicts the finish in their browser (custom-worker.js).
-import { byPosition, driverTag, footer, h, modelState, modelSwitch, nameTag, openIndex, orderChart, place, plural,
+import { asphalt, byPosition, driverTag, footer, h, modelState, modelSwitch, nameTag, openIndex, orderChart, place, plural,
   show, sortableTable, start, td, topThree } from "./common.js";
 
 const MODELS = {
@@ -166,7 +166,8 @@ start(async () => {
   let busy = false;
 
   const status = h("p", { class: "readout", role: "status" });
-  const results = h("div");
+  const lights = h("span", { class: "lights", hidden: true, "aria-hidden": "true" }, Array.from({ length: 5 }, () => h("i")));
+  const results = h("div", { class: "bare" });
   const real = () => race.drivers.map((d) => d.driver);
   const keep = () => {
     query.set("race", `${season.season}-${String(race.round).padStart(2, "0")}`);
@@ -217,6 +218,7 @@ start(async () => {
     const task = { race, season: season.season, order: builder.order };
     busy = true;
     go.disabled = true;
+    lights.hidden = false;
     let failed = false;
     try {
       const result = await python.run({ season: task.season, round: race.round, order: task.order },
@@ -231,6 +233,7 @@ start(async () => {
       failed = true;
     }
     busy = false;
+    lights.hidden = true;
     idle();
     if (failed) status.textContent = "The prediction didn't finish. Check your connection and try again.";
     else results.querySelector("h2").scrollIntoView();
@@ -239,7 +242,7 @@ start(async () => {
   function draw(state) {
     const { lane } = state;
     const readout = h("p", { class: "readout" }, "Point at or tap a driver to follow them.");
-    results.replaceChildren(h("section", null,
+    results.replaceChildren(h("section", { class: "asphalt" },
       h("h2", null, `Predicted finish: ${run.race.event} ${run.season}`),
       modelSwitch(MODELS, run.lanes, state),
       h("div", { class: "lead" },
@@ -262,14 +265,14 @@ start(async () => {
   await chooseSeason(known ? Number(year) : index.seasons.at(-1), known ? Number(round) : undefined,
     query.get("grid")?.split(","));
   show("F1 custom race",
-    h("h1", null, "Custom race"),
+    asphalt(h("h1", null, "Custom race"),
     h("p", null, "What if they had lined up differently? Take a real race, set your own grid, "
       + "and see how the models think it would finish."),
     h("div", { class: "setup" }, h("label", { for: "season" }, "Season"), years, h("label", { for: "race" }, "Race"), races),
     h("div", { class: "fill" }, h("span", null, "Set the grid to"),
       button("Real grid", () => fill(real())), byPoints, button("Reversed", () => fill(builder.order.reverse()))),
     builder.node,
-    h("div", { class: "run" }, go, status),
+    h("div", { class: "run" }, go, lights, status)),
     results,
     footer(index, "Everything on this page is worked out on your own device."));
   idle();

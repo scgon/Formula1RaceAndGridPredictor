@@ -110,7 +110,7 @@ jobs:
     # unusable: predict from what there is.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120 # two whole seasons when nothing is cached
     env:
       OMP_NUM_THREADS: "1" # faster than several threads for fits this small
     steps:
@@ -137,8 +137,15 @@ jobs:
           restore-keys: models-
       - name: Install dependencies
         run: pip install -r requirements.txt
+      # Half the export, and the same until the data or the code changes. No
+      # restore-keys: files made by other code must not be reused.
+      - name: Cache the previous season's predictions
+        uses: actions/cache@v4
+        with:
+          path: site/data/previous
+          key: previous-${{ hashFiles('data/*.csv', 'pipelines/*.py', 'webapp/webapp_common.py', 'scripts/export_predictions.py', 'requirements.txt') }}
       - name: Export predictions
-        run: python -u scripts/export_predictions.py --quiet
+        run: python -u scripts/export_predictions.py --quiet --keep-previous
       # Only after a complete export: a page without its data would be broken.
       - name: Upload the site
         uses: actions/upload-artifact@v4
