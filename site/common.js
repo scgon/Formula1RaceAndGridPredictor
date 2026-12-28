@@ -439,10 +439,23 @@ export function modelSwitch(models, lanes, state) {
 }
 
 /** The same switch for choices that are pages of their own. */
-export function linkSwitch(label, items) {
-  return h("nav", { class: "switch", "aria-label": label }, h("div", null, items.map(({ name, href, here }) =>
-    h("a", { href, "aria-current": here && "page" }, name))));
+export function linkSwitch(label, items, about) {
+  return h("nav", { class: "switch", "aria-label": label }, about && h("span", null, label),
+    h("div", null, items.map(({ name, href, here }) => h("a", { href, "aria-current": here && "page" }, name))),
+    about && h("span", { class: "quiet" }, about));
 }
+
+/** Whether a race or qualifying model learned from the previous season too. */
+export const withPrevious = (data) => data.training.seasons[0] < data.season;
+
+/** What a race or qualifying model learned from, for the footer. */
+export const trainedOn = ({ train_rounds: rounds, seasons }, word) =>
+  `Trained on ${plural(rounds, word)} from ${seasons.join(" and ")}.`;
+
+/** The season opener has no form to go by, and maybe no entry list. */
+export const openerNotice = (data) => data.round === 1 && h("p", { class: "notice" },
+  `This is the first round of ${data.season}, so there is no form to go by and the models learned from ${data.season - 1} only.`,
+  data.training.entrants_assumed && ` The entry list isn't published yet: the drivers and teams are those of the last ${data.season - 1} race.`);
 
 export function footer(index, trained) {
   const updated = new Date(index.generated_at);
@@ -496,6 +509,24 @@ export async function openIndex(folder, group) {
         ?? named("next", value) ?? named("latest", value) ?? list.at(-1)?.file ?? null;
     },
     load: (file) => load(`${base}/${file}`),
+    /** The race's file for the training seasons in the address, else `file`,
+        the default for that race. */
+    trained: (file) => index.races.find((r) => r.file === file).seasons?.[query.get("seasons")] ?? file,
+    /** The choice between them, where a race has both. */
+    seasonSwitch(file, data) {
+      const files = index.races.find((r) => r.file === file).seasons ?? {};
+      if (Object.keys(files).length < 2) return null;
+      const both = withPrevious(data);
+      const href = (choice) => {
+        const next = new URLSearchParams(query);
+        next.set("seasons", choice);
+        return `?${next}`;
+      };
+      return linkSwitch("Trained on", [
+        { name: `${index.season} only`, href: href("one"), here: !both },
+        { name: `${index.season - 1} and ${index.season}`, href: href("both"), here: both }],
+      `The usual choice for this round is ${files.one === file ? "one season" : "both seasons"}.`);
+    },
     /** Whether `file` is the latest one while there is no next one to show. */
     isLast: (value, file) => !archived && file === named("latest", value) && !named("next", value),
     /** The choice of season and race in the page header, newest first. */

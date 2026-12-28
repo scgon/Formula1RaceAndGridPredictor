@@ -232,9 +232,10 @@ def test_previous_season_is_kept_apart(season, tmp_path, monkeypatch, bundled):
         assert seasons == [None, None, 2029]
 
 
-# rounds run -> the rounds each export offers; round 8 is the next one
+# rounds run -> the rounds each export offers; round 8 is the next one. Only the
+# race has a previous season here, so only it starts at round 1.
 @pytest.mark.parametrize("run, kind, offered", [
-    (1, "race", [8]), (2, "race", [2, 8]), (1, "fantasy", [8]),
+    (1, "race", [1, 8]), (2, "race", [1, 2, 8]), (1, "fantasy", [8]),
     (1, "grid", []), (2, "grid", [8]), (3, "grid", [3, 8]),
     (1, "championship", []), (5, "championship", []), (6, "championship", [6, 6]),
     (1, "extras", [1, 8, 8])])  # pole for the next, champion for both

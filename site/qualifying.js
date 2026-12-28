@@ -1,7 +1,7 @@
 // The qualifying page: the predicted order against the last qualifying and the result.
 import { asphalt, byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
-  openIndex, orderChart, percent, place, plural, scoreTable, show, sortableTable, start,
-  table, td, th, tooEarly, topThree } from "./common.js";
+  openerNotice, openIndex, orderChart, percent, place, plural, scoreTable, show, sortableTable, start,
+  table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the positions projected by the other two models." },
@@ -73,7 +73,7 @@ function record(data, lane) {
   const readout = h("p", { class: "readout" }, "Point at or tap a round to read its numbers.");
   const early = rounds.filter((r) => Math.min(r.anchor_train_rounds, r.direct_train_rounds) < 2);
   return build(section, null, [
-    h("p", null, `Scored over ${plural(rounds.length, "qualifying session")}, each predicted using only the rounds before it. `
+    h("p", null, `Scored over ${plural(rounds.length, "qualifying session")}, each predicted using only the rounds before it${withPrevious(data) ? `, those of ${data.season - 1} included` : ""}. `
       + "Repeating the last qualifying order is the bar to beat."),
     scoreTable(summary, MODELS, lane, [
       ["Average miss", (m) => m.mae, (v) => `${v.toFixed(2)} places`, Math.min],
@@ -106,7 +106,7 @@ start(async () => {
   const files = await openIndex("grid");
   const file = files.choose();
   if (!file) return tooEarly(files, "Qualifying");
-  const data = await files.load(file);
+  const data = await files.load(files.trained(file));
   files.picker(undefined, file);
   const render = () => {
     const { lane } = state;
@@ -116,7 +116,9 @@ start(async () => {
       h("p", null, `Qualifying, ${data.season} season, round ${data.round}. `, EXPLAIN[data.mode]),
       files.isLast(undefined, file) && h("p", { class: "notice" },
         "There's no upcoming qualifying to predict right now, so this is the latest one."),
+      openerNotice(data),
       modelSwitch(MODELS, data.lanes, state),
+      files.seasonSwitch(file, data),
       h("div", { class: "lead" }, h("div", null, readout, chart(data, lane, readout)),
         h("aside", null, polePicks(data, lane)))),
       h("section", null, h("h2", null, data.mode === "post" ? "Predictions against the result" : "Full prediction"),
@@ -125,7 +127,7 @@ start(async () => {
       importance(Object.fromEntries(Object.entries(data.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
         "How many places worse the predictions get when one piece of information is scrambled. "
         + "The blended model uses both lists."),
-      footer(files.index, `Trained on ${plural(data.training.train_rounds, "round")} from ${data.season}.`));
+      footer(files.index, trainedOn(data.training, "round")));
   };
   const state = modelState(files.query, MODELS, data, render);
   render();

@@ -250,6 +250,90 @@ def recency_sample_weights(rounds: ArrayLike, half_life: float | None = None) ->
     return np.power(0.5, distance / float(half_life))
 
 
+# ---------------------------------------------------------------------------
+# training on the previous season (race and qualifying pipelines)
+# ---------------------------------------------------------------------------
+
+#: The --train-seasons choices. "auto" follows the pipeline's own rule
+#: (PREVIOUS_SEASON_UNTIL): qualifying always adds the previous season, the
+#: race only for the season's first rounds.
+TRAIN_SEASONS = ("auto", "one", "both")
+
+#: Previous-season rounds are numbered this much lower in a pooled training
+#: set, so they sort before this season's and never share a number with them.
+PREVIOUS_ROUND_OFFSET = 1000
+
+#: Bounds on the optimized profile's search over a pooled training set, as in
+#: the other pipelines that train across seasons.
+POOL_TUNE_MAX_SPLITS = 4
+POOL_TUNE_MAX_TRAIN_ROUNDS = 40
+
+
+def add_train_seasons_args(parser: argparse.ArgumentParser, default: str) -> None:
+    parser.add_argument("--train-seasons", choices=TRAIN_SEASONS, default="auto",
+                        help="seasons to train on: 'one' uses this season's rounds only, "
+                             "'both' adds the whole previous season, which is also what makes "
+                             f"round 1 predictable; 'auto' (default) {default}")
+
+
+def trains_on_both(choice: str, target_round: int, until: int | None) -> bool:
+    """Whether a prediction of `target_round` trains on the previous season
+    too. `until` is the last round for which "auto" does (None = always)."""
+    if choice not in TRAIN_SEASONS:
+        raise ValueError(f"unknown training seasons: {choice!r}")
+    return choice == "both" or (choice == "auto" and (until is None or target_round <= until))
+
+
+def previous_season_data(filename: str, year: int) -> pd.DataFrame | None:
+    """The bundled data of the season before `year`; None if there is none.
+    Never downloads anything."""
+    path = DATA_DIR / filename.format(year=year - 1)
+    if not path.exists():
+        return None
+    data = pd.read_csv(path, dtype={"driver_number": str})
+    return None if data.empty else data
+
+
+def training_rounds(features: pd.DataFrame, target_round: int,
+                    previous: pd.DataFrame | None = None) -> pd.DataFrame:
+    """This season's rounds before `target_round`, after the previous season's
+    feature rows when given. Those take on this season's team_id codes, and
+    round numbers below zero (see PREVIOUS_ROUND_OFFSET)."""
+    current = features[features["round"] < target_round]
+    if previous is None:
+        return current
+    codes = dict(zip(features["team"].map(canonical_team), features["team_id"]))
+    names = previous["team"].map(canonical_team)
+    for name in names.unique():
+        codes.setdefault(name, max(codes.values()) + 1)
+    earlier = previous.assign(round=previous["round"] - PREVIOUS_ROUND_OFFSET,
+                              team_id=names.map(codes))
+    return pd.concat([earlier, current], ignore_index=True) if len(current) else earlier
+
+
+def round_fit_options(rounds: ArrayLike) -> dict[str, Any]:
+    """The train_or_load options that depend on the training rounds: a pooled
+    set decays more slowly and bounds the tuner."""
+    rounds = np.asarray(rounds)
+    if rounds.min() > 0:
+        return {"sample_weight": recency_sample_weights(rounds)}
+    return {"sample_weight": recency_sample_weights(rounds, RECENCY_HALF_LIFE_POOL_ROUNDS),
+            "tune_max_splits": POOL_TUNE_MAX_SPLITS,
+            "tune_max_train_rounds": POOL_TUNE_MAX_TRAIN_ROUNDS}
+
+
+def opener_pending(schedule: pd.DataFrame, session: str, now: pd.Timestamp) -> bool:
+    """Whether the season's first weekend is under way and its `session` still
+    to come. That is when a season without results can be predicted from the
+    previous one: any earlier, not even the entrants are known."""
+    first = schedule[schedule["RoundNumber"] == 1]
+    if first.empty:
+        return False
+    practice = session_utc(first.iloc[0], "Practice 1")
+    start = session_utc(first.iloc[0], session)
+    return practice is not None and start is not None and practice < now < start
+
+
 MIN_TRAIN_ROUNDS = 5
 STINT_WINDOW = 5
 STINT_MIN_LAPS = 3

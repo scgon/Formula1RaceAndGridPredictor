@@ -43,7 +43,9 @@ with st.sidebar:
     schedule = wc.get_schedule(year)
     completed = wc.completed_round_numbers(schedule)
     selection = wc.target_selectbox(KIND, schedule, set(completed))
-    min_train = wc.first_backtest_control(KIND, completed)
+    train_seasons = wc.train_seasons_input(KIND)
+    min_train = wc.first_backtest_control(
+        KIND, completed, from_round_one=train_seasons == "both" or train_seasons == "auto")
     profile = wc.model_profile_input(KIND)
     run_pressed = st.button("Run prediction", type="primary", key=f"{KIND}_run",
                             help="Execute the pipeline with the current settings — "
@@ -60,7 +62,7 @@ if reload_pressed:
 
 if run_pressed:
     result = wc.run_pipeline(KIND, year, st.session_state[VERSION_KEY],
-                             force_refresh, selection, min_train, profile)
+                             force_refresh, selection, min_train, profile, train_seasons)
     if "error" in result:
         st.session_state[ERROR_KEY] = result["error"]
     else:
@@ -81,7 +83,7 @@ if result is None:
     st.stop()
 
 if result["settings"] != (year, st.session_state[VERSION_KEY], force_refresh,
-                         selection, min_train, profile):
+                         selection, min_train, profile, train_seasons):
     st.warning("Settings changed since the last run — press **Run prediction** to update the results.")
 
 # --- unpack the run --------------------------------------------------------
@@ -115,6 +117,8 @@ else:
 
 if result["resolve_log"].strip():
     st.caption(result["resolve_log"].strip())
+
+wc.train_seasons_caption(result)
 
 if result["train_rounds"] < 2:
     wc.degenerate_training_note("the last-quali order")

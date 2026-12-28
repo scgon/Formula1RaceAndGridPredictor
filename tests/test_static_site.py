@@ -49,6 +49,12 @@ def test_every_feature_has_a_readable_name():
     assert set(names) == features
 
 
+@pytest.mark.parametrize("page", ["race", "qualifying"])
+def test_pages_offer_the_training_seasons(page):
+    script = _script(page)
+    assert "files.load(files.trained(file))" in script and "files.seasonSwitch(file, " in script
+
+
 def test_every_milestone_and_championship_has_a_page():
     assert set(_keys(_script("milestones"), "MILESTONES")) == set(predict_extras.TARGETS)
     kinds = re.search(r"^const KINDS = \{(.*?)\};", _script("championship"), re.M)[1]

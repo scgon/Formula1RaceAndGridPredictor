@@ -27,6 +27,14 @@ import fastf1
 import f1_common as common
 
 MIN_TRAIN_ROUNDS = common.MIN_TRAIN_ROUNDS
+SEASON_CSV = "quali_season_{year}.csv"
+#: Last round for which --train-seasons auto adds the previous season. None is
+#: always: it improves qualifying predictions throughout the season (measured by
+#: experiments/previous_season_training).
+PREVIOUS_SEASON_UNTIL = None
+#: Completed rounds needed before a prediction from this season alone: the anchor
+#: model learns from the change between two qualifyings.
+MIN_ROUNDS_ONE_SEASON = 2
 PRACTICE_BUFFER = timedelta(hours=2)
 PRACTICE_SESSIONS = ("FP1", "FP2")
 FP3_SESSIONS = ("FP3",)
@@ -221,6 +229,8 @@ def load_upcoming_round(year, round_number, event_name, fallback):
                    for num in results.index]
     else:
         entries = [(str(r.driver_number), r.driver, r.team) for r in fallback.itertuples()]
+        if round_number == 1:
+            print("\nThe entry list is not published yet, so the drivers and teams are last season's")
     rows = []
     for num, driver, team in entries:
         rows.append({
@@ -235,13 +245,14 @@ def load_upcoming_round(year, round_number, event_name, fallback):
             "points": 0.0,
         })
     frame = pd.DataFrame(rows, columns=RAW_COLUMNS)
+    frame["entrants_assumed"] = results is None
     return _merge_weekend_features(frame, year, round_number)
 
 
 def collect_season(year, schedule, refresh=False, rate_limit_wait=None):
     return common.collect_season(
         year, schedule,
-        filename="quali_season_{year}.csv",
+        filename=SEASON_CSV,
         required_columns=RAW_COLUMNS,
         result_column="quali_pos",
         load_round=load_completed_round,
@@ -254,7 +265,8 @@ def build_features(data):
     df = data.copy()
     df["driver_number"] = df["driver_number"].astype(str)
     df = df.sort_values(["round", "driver_number"]).reset_index(drop=True)
-    df["team_id"] = pd.factorize(df["team"])[0]
+    # one id per franchise: a team that renames mid-season keeps its history
+    df["team_id"] = pd.factorize(df["team"].map(common.canonical_team))[0]
     df["team_fp_best_delta"] = df.groupby(["round", "team"], sort=False)["fp_best_delta"].transform("mean")
     df["team_fp_race_pace_delta"] = df.groupby(["round", "team"], sort=False)["fp_race_pace_delta"].transform("mean")
     df["team_fp3_best_delta"] = df.groupby(["round", "team"], sort=False)["fp3_best_delta"].transform("mean")
@@ -298,8 +310,27 @@ def usable_features(frame):
     return [name for name, col in zip(FEATURES, matrix.T) if not np.isnan(col).all()]
 
 
-def train_model(features, target_round, mode="anchor", profile="fast"):
-    """Fit one model on all rounds before `target_round`.
+def previous_season(year, target_round, choice="auto"):
+    """The previous season's features if a prediction of `target_round` trains
+    on them under the --train-seasons `choice`, else None."""
+    if not common.trains_on_both(choice, target_round, PREVIOUS_SEASON_UNTIL):
+        return None
+    data = common.previous_season_data(SEASON_CSV, year)
+    if data is None:
+        print(f"\nNo bundled data for {year - 1} - training on the {year} season only")
+        return None
+    return build_features(data)
+
+
+def opener_ready(year, schedule):
+    """Whether a season without results can be predicted from the previous one."""
+    return (common.opener_pending(schedule, "Qualifying", utc_now())
+            and common.previous_season_data(SEASON_CSV, year) is not None)
+
+
+def train_model(features, target_round, mode="anchor", profile="fast", previous=None):
+    """Fit one model on all rounds before `target_round`, and on the previous
+    season's when its features are given (see previous_season).
 
     Returns (model, train frame, used feature list, tuned hyperparameters).
     With profile="optimized" the hyperparameters come from a CV-MAE search
@@ -310,21 +341,16 @@ def train_model(features, target_round, mode="anchor", profile="fast"):
     previously fitted model (f1_common's fitted-model cache) instead of
     retraining.
     """
+    train = common.training_rounds(features, target_round, previous)
+    train = train[train["quali_pos"].notna()]
     if mode == "anchor":
-        train = features[
-            (features["round"] < target_round)
-            & features["quali_pos"].notna()
-            & features["quali_pos_last"].notna()
-        ]
+        train = train[train["quali_pos_last"].notna()]
         target = (train["quali_pos"] - train["quali_pos_last"]).to_numpy(dtype=float)
     else:
-        train = features[
-            (features["round"] < target_round)
-            & features["quali_pos"].notna()
-        ]
         target = train["quali_pos"].to_numpy(dtype=float)
     if train.empty:
-        raise ValueError(f"no training data before round {target_round}")
+        raise ValueError(f"no training data before round {target_round}"
+                         + ("" if previous is not None else " in this season alone"))
     used = usable_features(train)
     X = train[used].to_numpy(dtype=float)
     categorical = [used.index(name) for name in ("team_id", "circuit_type_id")
@@ -332,7 +358,7 @@ def train_model(features, target_round, mode="anchor", profile="fast"):
     model, tuned = common.train_or_load(
         f"grid:{mode}", X, target, train["round"].to_numpy(),
         profile=profile, categorical_features=categorical,
-        sample_weight=common.recency_sample_weights(train["round"].to_numpy()))
+        **common.round_fit_options(train["round"].to_numpy()))
     return model, train, used, tuned
 
 
@@ -385,7 +411,7 @@ def blend_record(rec, anchor, direct, anchor_train, direct_train, actual_top3, p
     return rec
 
 
-def backtest_records(features, min_train_rounds, profile="fast", models="both"):
+def backtest_records(features, min_train_rounds, profile="fast", models="both", previous=None):
     """Rolling backtest of the selected models; one metrics dict per predicted
     round. models picks what trains: "both" (default), "anchor", "direct" or
     "blend" (the average of both lanes' projections, which trains both
@@ -409,10 +435,10 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both"):
         try:
             if models in ("both", "anchor", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training anchor model{tune_note}...")
-                anchor_model, anchor_train, anchor_used, _ = train_model(features, r, "anchor", profile)
+                anchor_model, anchor_train, anchor_used, _ = train_model(features, r, "anchor", profile, previous)
             if models in ("both", "direct", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training direct model{tune_note}...")
-                direct_model, direct_train, direct_used, _ = train_model(features, r, "direct", profile)
+                direct_model, direct_train, direct_used, _ = train_model(features, r, "direct", profile, previous)
         except ValueError:
             continue
         anchor = direct = None
@@ -563,7 +589,7 @@ def backtest_report(records, models="both"):
     print(line)
 
 
-def final_predictions(features, target, profile="fast", models="both"):
+def final_predictions(features, target, profile="fast", models="both", previous=None):
     """Train the selected final models on rounds before `target` and predict
     `target`.
 
@@ -586,14 +612,14 @@ def final_predictions(features, target, profile="fast", models="both"):
     bundle = {}
     if models in ("both", "anchor", "blend"):
         common.vprint(1, f"training final anchor model{tune_note}...")
-        anchor_model, train_set, anchor_used, anchor_params = train_model(features, target, "anchor", profile)
+        anchor_model, train_set, anchor_used, anchor_params = train_model(features, target, "anchor", profile, previous)
         anchor = predict_round(anchor_model, features, target, "anchor", anchor_used)
         bundle.update({"anchor_model": anchor_model, "anchor": anchor,
                        "train": train_set, "anchor_features": anchor_used,
                        "anchor_params": anchor_params})
     if models in ("both", "direct", "blend"):
         common.vprint(1, f"training final direct model{tune_note}...")
-        direct_model, direct_train, direct_used, direct_params = train_model(features, target, "direct", profile)
+        direct_model, direct_train, direct_used, direct_params = train_model(features, target, "direct", profile, previous)
         direct = predict_round(direct_model, features, target, "direct", direct_used)
         bundle.update({"direct_model": direct_model,
                        "direct": direct, "direct_features": direct_used,
@@ -630,8 +656,9 @@ def importance_frame(pred, mode="anchor"):
     return common.importance_scores(model, used, train[used].to_numpy(dtype=float), target)
 
 
-def final_report(features, year, target, event_name, mode, profile="fast", models="both"):
-    pred = final_predictions(features, target, profile, models)
+def final_report(features, year, target, event_name, mode, profile="fast", models="both",
+                 previous=None):
+    pred = final_predictions(features, target, profile, models, previous)
     with_anchor = "anchor" in pred and models != "blend"
     with_direct = "direct" in pred and models != "blend"
     with_blend = "blend" in pred
@@ -708,7 +735,7 @@ def final_report(features, year, target, event_name, mode, profile="fast", model
 
 def resolve_target(args, year, schedule, data):
     completed = sorted(data["round"].unique())
-    if not completed:
+    if not completed and not opener_ready(year, schedule):
         raise SystemExit(f"no completed weekends found for the {year} season")
     now = utc_now()
     upcoming = []
@@ -762,6 +789,20 @@ def resolve_target(args, year, schedule, data):
     return completed[-1], "post", last_event
 
 
+def add_upcoming_round(data, year, target, mode, event_name):
+    """`data` with an upcoming ("pre") target round's entrants added; a
+    completed ("post") round is already there."""
+    if mode == "post":
+        return data
+    # before the first race, the entrants of the previous season's last one
+    latest = common.previous_season_data(SEASON_CSV, year) if data.empty else data
+    fallback = latest[latest["round"] == latest["round"].max()]
+    upcoming = load_upcoming_round(year, target, event_name, fallback)
+    if data.empty:
+        return upcoming
+    return pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="F1 qualifying/grid prediction from Friday practice and sprint qualifying, "
@@ -785,6 +826,7 @@ def main():
                              "re-ranked (trains both underlying models)")
     parser.add_argument("--refresh", action="store_true",
                         help="re-download season data, ignoring the local cache")
+    common.add_train_seasons_args(parser, "always adds it")
     common.add_verbosity_args(parser)
     common.add_model_cache_args(parser)
     args = parser.parse_args()
@@ -795,7 +837,7 @@ def main():
     year = args.season or datetime.now().year
     schedule = fastf1.get_event_schedule(year, include_testing=False)
     data = collect_season(year, schedule, refresh=args.refresh)
-    if data.empty:
+    if data.empty and (args.train_seasons == "one" or not opener_ready(year, schedule)):
         year -= 1
         print(f"\nNo completed weekends this season yet, falling back to {year}")
         schedule = fastf1.get_event_schedule(year, include_testing=False)
@@ -804,19 +846,20 @@ def main():
             raise SystemExit("no data available")
 
     target, mode, event_name = resolve_target(args, year, schedule, data)
-    if mode == "pre":
-        completed_rounds = sorted(data["round"].unique())
-        fallback = data[data["round"] == completed_rounds[-1]]
-        upcoming = load_upcoming_round(year, target, event_name, fallback)
-        data = pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
-
+    data = add_upcoming_round(data, year, target, mode, event_name)
     features = build_features(data)
     print(f"\nDataset: {features['round'].nunique()} rounds, {len(features)} driver-quali records")
+    previous = previous_season(year, target, args.train_seasons)
+    if previous is None and features["round"].min() >= target:
+        raise SystemExit(f"round {target} has no earlier round to learn from - it needs "
+                         f"--train-seasons both and the {year - 1} data")
+    print("Training on: " + (f"{year} only" if previous is None else f"{year - 1} and {year}"))
     print(f"Features: {', '.join(FEATURES)}")
 
-    backtest_report(backtest_records(features, args.min_train_rounds, args.model, args.models),
+    backtest_report(backtest_records(features, args.min_train_rounds, args.model, args.models,
+                                     previous),
                     args.models)
-    final_report(features, year, target, event_name, mode, args.model, args.models)
+    final_report(features, year, target, event_name, mode, args.model, args.models, previous)
 
 
 if __name__ == "__main__":

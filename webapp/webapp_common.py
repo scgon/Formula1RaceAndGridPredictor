@@ -271,23 +271,27 @@ def bundled_years(kind=None):
 # data + pipeline execution (uncached — runs only on button press)
 # ---------------------------------------------------------------------------
 
-def load_season(kind, year, force_refresh=False):
+def load_season(kind, year, force_refresh=False, train_seasons="auto"):
     """Collect season data for one pipeline ("race" / "grid" / "extras" /
     "championship" — the championship kind shares the race pipeline's CSV),
     reusing the local CSV cache; falls back to the previous year if the
-    requested season has no completed rounds yet, mirroring the CLI. Returns
+    requested season has no completed rounds yet, mirroring the CLI — except on
+    the opening weekend, which the race and grid pipelines can predict from
+    the previous season (unless train_seasons is "one"). Returns
     {year, data, schedule, log}; data is None when nothing is available."""
     mod = MODULES[kind]
     with capture_stdout() as log:
         used_year = year
         schedule = get_schedule(used_year)
         data = mod.collect_season(used_year, schedule, refresh=force_refresh)
-        if data.empty and used_year > 2018:
+        opener = (kind in ("race", "grid") and train_seasons != "one"
+                  and data.empty and mod.opener_ready(used_year, schedule))
+        if data.empty and not opener and used_year > 2018:
             used_year -= 1
             print(f"\nNo completed rounds in {year} yet, falling back to {used_year}")
             schedule = get_schedule(used_year)
             data = mod.collect_season(used_year, schedule, refresh=force_refresh)
-    if data.empty:
+    if data.empty and not opener:
         return {"year": used_year, "data": None, "schedule": schedule, "log": log.getvalue()}
     return {"year": used_year, "data": data, "schedule": schedule, "log": log.getvalue()}
 
@@ -330,18 +334,18 @@ def prepare_features(kind, season, target, mode, event_name, milestone=None):
     mod = MODULES[kind]
     data = season["data"]
     with capture_stdout() as log:
-        if mode == "prequali":
-            # race: no grid yet; extras: pole model before the round's quali
+        if kind == "race":
+            data, mode = mod.add_upcoming_round(data, season["year"], target, mode, event_name)
+        elif kind == "grid":
+            data = mod.add_upcoming_round(data, season["year"], target, mode, event_name)
+        elif mode == "prequali":
+            # extras: pole model before the round's quali
             completed = sorted(data["round"].unique())
             fallback = data[data["round"] == completed[-1]]
             upcoming = mod.load_upcoming_round_prequali(season["year"], target, event_name, fallback)
             data = pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
         elif mode == "pre":
-            if kind == "grid":
-                completed = sorted(data["round"].unique())
-                fallback = data[data["round"] == completed[-1]]
-                upcoming = mod.load_upcoming_round(season["year"], target, event_name, fallback)
-            elif kind in ("race", "fantasy"):
+            if kind == "fantasy":
                 # checked loader downgrades to prequali when quali produced
                 # no results yet (data-provider lag) — no grid to anchor to
                 completed = sorted(data["round"].unique())
@@ -363,8 +367,9 @@ def prepare_features(kind, season, target, mode, event_name, milestone=None):
 
 
 def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
-                 profile="fast"):
-    """Execute the full pipeline once with the given settings.
+                 profile="fast", train_seasons="auto"):
+    """Execute the full pipeline once with the given settings. train_seasons
+    is the CLI's --train-seasons choice (see train_seasons_input).
 
     Returns a render bundle for the page (stored in st.session_state by the
     caller), or {"error": message} when the run failed. Download progress is
@@ -380,7 +385,7 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
         # per-model training lines the pipelines print during the backtest
         # and final-model phases, all streamed live into the log element.
         with capture_stdout(log_box, refresh_secs=0.3):
-            season = load_season(kind, year, force_refresh)
+            season = load_season(kind, year, force_refresh, train_seasons)
             if season["data"] is None:
                 return {"error": f"No {label} data available for this or the previous season."}
             used_year = season["year"]
@@ -397,14 +402,21 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
             # pre-quali race prediction: no grid yet, so the gain model has
             # nothing to anchor to and only the direct model runs
             direct_only = kind == "race" and mode == "prequali"
+            previous = mod.previous_season(used_year, target, train_seasons)
+            if previous is None and features["round"].min() >= target:
+                return {"error": f"Round {target} has no earlier round this season to learn from. "
+                                 "Set **Training seasons** to both seasons to predict it."
+                        if used_year - 1 in bundled_years(kind) else
+                        f"Round {target} cannot be predicted: there is no earlier data to learn from."}
             with st.spinner(f"Running rolling backtest (one model pair per round){tune_note}..."):
-                records = mod.backtest_records(features, min_train, profile)
+                records = mod.backtest_records(features, min_train, profile, previous=previous)
             with st.spinner("Training final models and computing permutation importance..."):
                 if direct_only:
-                    pred = mod.final_predictions(features, target, profile, models="direct")
+                    pred = mod.final_predictions(features, target, profile, models="direct",
+                                                 previous=previous)
                     imp_main = None
                 else:
-                    pred = mod.final_predictions(features, target, profile)
+                    pred = mod.final_predictions(features, target, profile, previous=previous)
                     imp_main = mod.importance_frame(pred, main_mode)
                 imp_direct = mod.importance_frame(pred, "direct")
         grid_note = None
@@ -417,9 +429,12 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
                 "scores both models on completed rounds. Run the prediction again later "
                 "for the grid-anchored forecast.")
         return {
-            "settings": (year, data_version, force_refresh, selection, min_train, profile),
+            "settings": (year, data_version, force_refresh, selection, min_train, profile,
+                         train_seasons),
             "requested_year": year,
             "year": used_year,
+            "both_seasons": previous is not None,
+            "entrants_assumed": bool(target == 1 and entrants_assumed(features)),
             "target": target,
             "mode": mode,
             "grid_note": grid_note,
@@ -795,7 +810,39 @@ def snapshot_round_selectbox(kind, schedule, completed_rounds):
     return options[choice]
 
 
-def first_backtest_control(kind, completed):
+def entrants_assumed(features):
+    """Whether the upcoming round's entrants had to be copied from the last
+    race, because no entry list was published yet."""
+    return "entrants_assumed" in features and bool((features["entrants_assumed"] == True).any())  # noqa: E712
+
+
+def train_seasons_input(kind):
+    """Sidebar selectbox for the training seasons (the CLI --train-seasons
+    flag): "auto", "both" or "one"."""
+    until = MODULES[kind].PREVIOUS_SEASON_UNTIL
+    auto = ("both seasons" if until is None else f"both seasons up to round {until}, then one")
+    options = {f"Auto ({auto})": "auto", "Both seasons": "both", "This season only": "one"}
+    choice = st.selectbox(
+        "Training seasons", list(options), key=f"{kind}_train_seasons",
+        help="Both seasons: the models also learn from the whole season before, which is what "
+             "makes round 1 predictable. This season only: just the rounds before the "
+             "predicted one. In backtests the previous season made qualifying predictions "
+             "clearly better and race predictions only slightly.")
+    return options[choice]
+
+
+def train_seasons_caption(result):
+    """What the models of this run learned from."""
+    year = result["year"]
+    seasons = ([str(year - 1)] * result["both_seasons"]
+               + [str(year)] * (result["target"] > 1))  # nothing before round 1
+    st.caption(f"Trained on {result['train_rounds']} round{'s' * (result['train_rounds'] != 1)} "
+               f"from {' and '.join(seasons)}."
+               + (" The entry list is not published yet, so the drivers and teams shown are "
+                  f"those of the last {year - 1} race." if result["entrants_assumed"] else ""))
+
+
+def first_backtest_control(kind, completed, from_round_one=False):
     """Sidebar selectbox picking the first round the backtest predicts.
 
     "Auto (recommended)" — the default — applies the pipeline default
@@ -805,13 +852,14 @@ def first_backtest_control(kind, completed):
     explicit round differs per pipeline: the race backtest can predict
     round 2 (trained on round 1 only), while the qualifying anchor model
     needs each driver's previous quali result — which round-1 entrants
-    don't have — so qualifying backtests start at round 3. The championship
+    don't have — so qualifying backtests start at round 3. With the previous
+    season in the training set (from_round_one) neither limit applies. The championship
     page reuses the same semantics (rounds completed before the first
     leave-one-season-out forecast; its separate *Forecast as of* selectbox
     picks the projection snapshot). Returns the equivalent
     `min_train_rounds` for the pipeline.
     """
-    skip = 2 if kind == "grid" else 1
+    skip = 0 if from_round_one else 2 if kind == "grid" else 1
     explicit = completed[skip:]
     options = {"Auto (recommended)": None}
     for rn in explicit:
@@ -820,7 +868,7 @@ def first_backtest_control(kind, completed):
                  f"{f1_common.MIN_TRAIN_ROUNDS} completed rounds before it. An explicit "
                  "round starts the backtest there; all rounds before it train the "
                  "first model.")
-    if kind == "grid":
+    if kind == "grid" and not from_round_one:
         help_text += (" Round 2 cannot be predicted: the anchor model needs each "
                       "driver's previous qualifying result.")
     choice = st.selectbox("First backtest round", list(options),
