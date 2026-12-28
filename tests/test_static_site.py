@@ -62,6 +62,18 @@ def test_pages_share_the_navigation(page):
     assert [bool(here) for _, here in links] == [name == page for name in PAGES]
 
 
+def test_cloudflare_headers_repeat_the_page_policy():
+    page = re.search(r'Content-Security-Policy" content="([^"]+)"', (SITE / "index.html").read_text(encoding="utf-8"))[1]
+    header = re.search(r"^  Content-Security-Policy: (.+)$", (SITE / "_headers").read_text(encoding="utf-8"), re.M)[1]
+    assert header == f"{page}; frame-ancestors 'none'"
+
+
+def test_not_found_page_works_at_any_depth():
+    html = (SITE / "404.html").read_text(encoding="utf-8")
+    links = [link for link in re.findall(r'href="([^"]+)"', html) if not link.startswith("data:")]
+    assert links == ["/style.css", "/", *(f"/{name}.html" for name in list(PAGES)[1:])]
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
 def test_browser_optimizer_matches_the_pipeline():
     rng = np.random.default_rng(7)

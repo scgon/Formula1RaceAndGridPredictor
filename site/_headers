@@ -1,0 +1,7 @@
+# Response headers on Cloudflare (this file itself is not served). The pages
+# also carry the policy in a <meta> tag, where frame-ancestors has no effect.
+# Caching stays at the default: browsers check for a new version every time.
+/*
+  Content-Security-Policy: default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
