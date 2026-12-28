@@ -1,6 +1,6 @@
 // The custom race page: the reader sets the grid of a past race, and the
 // project's own pipeline predicts the finish in their browser (custom-worker.js).
-import { asphalt, byPosition, driverTag, footer, h, modelState, modelSwitch, nameTag, openIndex, orderChart, place, plural,
+import { asphalt, byPosition, compared, driverTag, footer, h, modelState, modelSwitch, nameTag, openIndex, orderChart, place, plural,
   show, sortableTable, start, td, topThree } from "./common.js";
 
 const MODELS = {
@@ -246,7 +246,7 @@ start(async () => {
       h("h2", null, `Predicted finish: ${run.race.event} ${run.season}`),
       modelSwitch(MODELS, run.lanes, state),
       h("div", { class: "lead" },
-        h("div", null, readout, orderChart({ drivers: run.drivers, lane, finished: false, from: "start", boxes: true,
+        h("div", null, readout, orderChart({ drivers: run.drivers, lane, compare: compared(MODELS, run.lanes, state), finished: false, from: "start", boxes: true,
           heads: ["Grid", "Predicted"], cuts: [[3, "podium"], [10, "points"]], readout, describe,
           label: "Your starting grid and the predicted order. The table below has the same numbers." })),
         h("aside", null, topThree({ title: "Podium picks", heads: ["1st", "2nd", "3rd"], actual: null,

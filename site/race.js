@@ -1,5 +1,5 @@
 // The race page: the predicted finishing order against the grid and the result.
-import { asphalt, byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+import { asphalt, byPosition, compared, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
   openerNotice, openIndex, orderChart, percent, place, plural, projectionChart, scoreTable, show, sortableTable, start,
   table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
 
@@ -29,13 +29,13 @@ function describe(d, lane) {
   return parts.join(" ").replace(/\) (.+)$/, "), $1") + ".";
 }
 
-function chart(race, lane, readout) {
+function chart(race, lane, compare, readout) {
   if (race.mode === "prequali")
     return projectionChart({ drivers: race.drivers, lane, readout, describe,
       value: (d) => d.predictions[lane].projected_finish,
       label: "Projected finish of every driver. The table below has the same numbers." });
   const finished = race.mode === "post";
-  return orderChart({ drivers: race.drivers, lane, finished, from: "grid", to: "finish", boxes: true, readout, describe,
+  return orderChart({ drivers: race.drivers, lane, compare, finished, from: "grid", to: "finish", boxes: true, readout, describe,
     heads: ["Grid", "Predicted", "Result"], cuts: [[3, "podium"], [10, "points"]],
     note: (d) => retired(d) && "retired",
     label: `Starting grid and predicted order${finished ? " against the result" : ""}. The table below has the same numbers.` });
@@ -66,7 +66,7 @@ function raceTable(race, lane) {
     post ? columns.length - 2 : race.lanes.indexOf(lane));
 }
 
-function record(race, lane) {
+function record(race, lane, compare) {
   const { summary, rounds } = race.backtest;
   const section = h("section", null, h("h2", null, `Track record in ${race.season}`));
   if (!summary) {
@@ -75,7 +75,8 @@ function record(race, lane) {
   }
   const early = rounds.filter((r) => Math.min(r.gain_train_rounds, r.direct_train_rounds) < 2);
   const name = MODELS[lane].name;
-  const series = [{ name: `${name} model`, get: (r) => r[`${lane}_mae`], cls: "" },
+  const shown = compare ?? [{ key: lane, name }];
+  const series = [...shown.map((m, i) => ({ name: `${m.name} model`, get: (r) => r[`${m.key}_mae`], cls: ["", "alt", "alt2"][i] })),
     { name: "Grid order", get: (r) => r.grid_mae, cls: "base" }];
   const readout = h("p", { class: "readout" }, "Point at or tap a race to read its numbers.");
   return build(section, null, [
@@ -96,8 +97,8 @@ function record(race, lane) {
     h("h3", { style: { marginTop: "2rem" } }, "Average miss by race, in places"),
     lineKey(series), readout,
     lineChart({ rounds, series, readout,
-      label: `Average miss by race: ${name} model against grid order. The race by race table has the same numbers.`,
-      describe: (r) => `Round ${r.round}, ${r.event}: ${name.toLowerCase()} model off by ${r[`${lane}_mae`].toFixed(2)}, grid order by ${r.grid_mae.toFixed(2)}.` }),
+      label: `Average miss by race: ${compare ? "every" : name} model against grid order. The race by race table has the same numbers.`,
+      describe: (r) => `Round ${r.round}, ${r.event}: ${shown.map((m) => `${m.name.toLowerCase()} model off by ${r[`${m.key}_mae`].toFixed(2)}`).join(", ")}, grid order by ${r.grid_mae.toFixed(2)}.` }),
     h("details", null, h("summary", null, `${name} model, race by race`),
       table([th("Round", true), th("Race"), th("Average miss", true), th("Grid order miss", true),
         th("Predicted winner"), th("Actual winner"), th("Podium drivers right", true), th("Podium points", true)],
@@ -127,11 +128,11 @@ start(async () => {
       openerNotice(race),
       modelSwitch(MODELS, race.lanes, state),
       files.seasonSwitch(file, race),
-      h("div", { class: "lead" }, h("div", null, readout, chart(race, lane, readout)),
+      h("div", { class: "lead" }, h("div", null, readout, chart(race, lane, compared(MODELS, race.lanes, state), readout)),
         h("aside", null, podiumPicks(race, lane)))),
       h("section", null, h("h2", null, race.mode === "post" ? "Predictions against the result" : "Full prediction"),
         raceTable(race, lane)),
-      record(race, lane),
+      record(race, lane, compared(MODELS, race.lanes, state)),
       importance(Object.fromEntries(Object.entries(race.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
         "How many places worse the predictions get when one piece of information is scrambled. "
         + "The blended model uses both lists."),

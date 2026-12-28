@@ -1,5 +1,5 @@
 // The qualifying page: the predicted order against the last qualifying and the result.
-import { asphalt, byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+import { asphalt, byPosition, compared, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
   openerNotice, openIndex, orderChart, percent, place, plural, scoreTable, show, sortableTable, start,
   table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
 
@@ -22,10 +22,10 @@ function describe(d, lane) {
     + `${d.quali === null ? "" : `, qualified ${place(d.quali)}`}.`;
 }
 
-function chart(data, lane, readout) {
+function chart(data, lane, compare, readout) {
   const finished = data.mode === "post";
   const field = data.drivers.length;
-  return orderChart({ drivers: data.drivers, lane, finished, from: "last_quali", to: "quali", readout, describe,
+  return orderChart({ drivers: data.drivers, lane, compare, finished, from: "last_quali", to: "quali", readout, describe,
     heads: ["Last time", "Predicted", "Result"],
     // the cars outside the top ten are knocked out in two equal groups
     cuts: [[10, "Q3"], [10 + Math.ceil((field - 10) / 2), "Q2"]],
@@ -60,7 +60,7 @@ function qualiTable(data, lane) {
     post ? columns.length - 2 : data.lanes.indexOf(lane));
 }
 
-function record(data, lane) {
+function record(data, lane, compare) {
   const { summary, rounds } = data.backtest;
   const section = h("section", null, h("h2", null, `Track record in ${data.season}`));
   if (!summary) {
@@ -68,7 +68,8 @@ function record(data, lane) {
     return section;
   }
   const name = MODELS[lane].name;
-  const series = [{ name: `${name} model`, get: (r) => r[`${lane}_mae`], cls: "" },
+  const shown = compare ?? [{ key: lane, name }];
+  const series = [...shown.map((m, i) => ({ name: `${m.name} model`, get: (r) => r[`${m.key}_mae`], cls: ["", "alt", "alt2"][i] })),
     { name: "Last qualifying", get: (r) => r.persistence_mae, cls: "base" }];
   const readout = h("p", { class: "readout" }, "Point at or tap a round to read its numbers.");
   const early = rounds.filter((r) => Math.min(r.anchor_train_rounds, r.direct_train_rounds) < 2);
@@ -90,8 +91,8 @@ function record(data, lane) {
     h("h3", { style: { marginTop: "2rem" } }, "Average miss by round, in places"),
     lineKey(series), readout,
     lineChart({ rounds, series, readout,
-      label: `Average miss by round: ${name} model against the last qualifying order. The round by round table has the same numbers.`,
-      describe: (r) => `Round ${r.round}, ${r.event}: ${name.toLowerCase()} model off by ${r[`${lane}_mae`].toFixed(2)}, last qualifying by ${r.persistence_mae.toFixed(2)}.` }),
+      label: `Average miss by round: ${compare ? "every" : name} model against the last qualifying order. The round by round table has the same numbers.`,
+      describe: (r) => `Round ${r.round}, ${r.event}: ${shown.map((m) => `${m.name.toLowerCase()} model off by ${r[`${m.key}_mae`].toFixed(2)}`).join(", ")}, last qualifying by ${r.persistence_mae.toFixed(2)}.` }),
     h("details", null, h("summary", null, `${name} model, round by round`),
       table([th("Round", true), th("Race"), th("Average miss", true), th("Last qualifying miss", true),
         th("Predicted pole"), th("Actual pole"), th("Top three drivers right", true)],
@@ -119,11 +120,11 @@ start(async () => {
       openerNotice(data),
       modelSwitch(MODELS, data.lanes, state),
       files.seasonSwitch(file, data),
-      h("div", { class: "lead" }, h("div", null, readout, chart(data, lane, readout)),
+      h("div", { class: "lead" }, h("div", null, readout, chart(data, lane, compared(MODELS, data.lanes, state), readout)),
         h("aside", null, polePicks(data, lane)))),
       h("section", null, h("h2", null, data.mode === "post" ? "Predictions against the result" : "Full prediction"),
         qualiTable(data, lane)),
-      record(data, lane),
+      record(data, lane, compared(MODELS, data.lanes, state)),
       importance(Object.fromEntries(Object.entries(data.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
         "How many places worse the predictions get when one piece of information is scrambled. "
         + "The blended model uses both lists."),

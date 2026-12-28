@@ -1,5 +1,5 @@
 // The championship page: the projected final standings, and how early past champions were called.
-import { asphalt, byPosition, callChart, color, footer, h, build, importance, linkSwitch, modelState, modelSwitch, nameTag,
+import { asphalt, byPosition, callChart, color, compared, footer, h, build, importance, linkSwitch, modelState, modelSwitch, nameTag,
   openIndex, percent, place, plural, scoreTable, show, sortableTable, start, table, td, th, tooEarly, topThree } from "./common.js";
 
 const MODELS = {
@@ -18,20 +18,24 @@ const whole = (v) => (v === null ? "–" : String(Math.round(v)));
 const settled = (data) => data.mode === "post" && data.round === data.rounds_total;
 
 /** Points scored are solid, points still to come are faded. */
-function standings(data, lane) {
+function standings(data, lane, compare) {
   const post = settled(data);
   const order = post ? [...data.entrants].sort((a, b) => a.standing - b.standing) : byPosition(data.entrants, lane);
   const total = (d) => (post ? d.final_points : d.predictions[lane].points);
-  const top = Math.max(...order.map(total), 1);
-  const width = (points) => `${(78 * Math.max(0, points)) / top}%`;
+  const shown = !post && compare;
+  const top = Math.max(...order.flatMap((d) => (shown ? shown.map((m) => d.predictions[m.key].points) : [total(d)])), 1);
+  const width = (points) => `${((shown ? 60 : 78) * Math.max(0, points)) / top}%`;
+  const bar = (d, points) => h("span", { class: "stack", style: { width: width(points) } },
+    h("i", { style: { width: `${points > 0 ? (100 * d.points) / points : 100}%`, background: color(d) } }),
+    !post && h("i", { class: "faded", style: { flex: 1, background: color(d) } }));
   return h("div", null,
     !post && h("p", { class: "key" }, h("span", { class: "ink" }, "Scored so far"), h("span", { class: "faded" }, "Still to come")),
     h("dl", { class: "bars standings" }, order.flatMap((d) => [
       h("dt", null, nameTag(d.name, d)),
-      h("dd", null, h("span", { class: "stack", style: { width: width(total(d)) } },
-        h("i", { style: { width: `${total(d) > 0 ? (100 * d.points) / total(d) : 100}%`, background: color(d) } }),
-        !post && h("i", { class: "faded", style: { flex: 1, background: color(d) } })),
-      post ? number(total(d)) : whole(total(d)))])));
+      shown
+        ? h("dd", { class: "each" }, shown.map((m) => h("span", null, bar(d, d.predictions[m.key].points),
+          `${whole(d.predictions[m.key].points)} ${m.name}`)))
+        : h("dd", null, bar(d, total(d)), post ? number(total(d)) : whole(total(d)))])));
 }
 
 function titlePicks(data, lane, entry) {
@@ -75,7 +79,7 @@ function record(data, lane, state, entry) {
     h("p", null, `Each of ${plural(seasons.length, "past season")} was replayed: after every race from round ${Math.min(...rounds.map((r) => r.round))} on, `
       + "the models projected the final table having learned only from earlier seasons. "
       + "Current pace is the bar to beat."),
-    settled(data) && modelSwitch(MODELS, data.lanes, state),
+    settled(data) && modelSwitch(MODELS, data.lanes, state, false),
     scoreTable(summary, MODELS, lane, [
       ["Average miss", (m) => m.mae, (v) => `${v.toFixed(1)} points`, Math.min],
       ["Champion right", (m) => m.champion_hit_rate, percent, Math.max],
@@ -127,7 +131,7 @@ start(async () => {
         : `Projected final standings after round ${data.round} of ${data.rounds_total} (${data.event}), with ${plural(left, "race")} to go.`
           + (data.mode === "post" ? ` The season has since finished and ${data.actual_champion} took the title, so you can compare.` : "")),
       !post && modelSwitch(MODELS, data.lanes, state),
-      h("div", { class: post ? "solo" : "lead wide" }, standings(data, lane),
+      h("div", { class: post ? "solo" : "lead wide" }, standings(data, lane, compared(MODELS, data.lanes, state)),
         !post && h("aside", null, titlePicks(data, lane, entry)))),
       h("section", null, h("h2", null, post ? "Final standings" : "Standings and projections"), pointsTable(data, lane)),
       record(data, lane, state, entry),

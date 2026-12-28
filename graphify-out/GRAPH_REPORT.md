@@ -1,18 +1,18 @@
 # Graph Report - Formula1RaceAndGridPredictor  (2026-12-27)
 
 ## Corpus Check
-- 55 files · ~113,855 words
+- 55 files · ~114,356 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 32 file(s) not represented in the graph (top: .csv 22, (none) 3, .ipynb 3)
 - WARNING: 32 of 99 files seen (32%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
 
 ## Summary
-- 1386 nodes · 3067 edges · 82 communities (63 shown, 19 thin omitted)
+- 1387 nodes · 3073 edges · 76 communities (55 shown, 21 thin omitted)
 - Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 192 edges (avg confidence: 0.91)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `622c83d7`
+- Built from commit: `f660f2ad`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -29,34 +29,33 @@
 - Formula 1 Race & Grid Predictor
 - pytest
 - test_championship_pipeline.py
-- test_webapp_common.py
 - opencode
 - test_fantasy_pipeline.py
 - capture_stdout
 - predict_custom_race.py
 - DataFrame
 - compare.py
-- numpy
+- compare.py
 - test_f1_common.py
 - test_static_site.py
 - test_export_predictions.py
-- vprint
-- blend_scores
+- AGENTS.md
+- predict_championship.py
 - predict_race.py
 - predict_extras.py
 - recency_sample_weights
 - vprint
 - _synthetic_training_set
 - test_grid_pipeline.py
-- export_predictions.py
+- TODO / Ideas
 - test_data_bundle.py
 - webapp_common.py
-- export_extras
+- export_predictions.py
 - _fit_lightness
 - wait-on-limit
 - sys
 - importance_scores
-- DataFrame
+- graphify — Codebase Knowledge Graph
 - with
 - _loader_frame
 - f1_common.py
@@ -66,29 +65,23 @@
 - test_blend_scores_is_the_nan_aware_mean
 - test_model_cache_flags_map_to_enabled_state
 - test_verbosity_flags_map_to_levels
-- fantasy_payload
+- Pipeline architecture
 - export
 - test_train_seasons.py
 - steps
 - on
 - fastf1
-- main
-- get_prices
+- subprocess
+- test_refresh_data.py
 - session_utc
 - worker.js
 - env
 - deploy
 - custom-worker.js
 - full_season
-- Any
-- fetch_pyodide.py
-- load_training_seasons
-- predict_championship.py
-- build_snapshots
-- position
+- Running the project
+- test_get_schedule_serves_the_last_good_copy_when_the_refresh_fails
 - _isolated_model_cache
-- completed_rounds
-- train_model
 - season_inputs
 - bundled
 - test_failed_run_keeps_the_previous_export
@@ -102,30 +95,30 @@
 5. `main()` - 20 edges
 6. `driverTag()` - 19 edges
 7. `_seasons()` - 19 edges
-8. `train_or_load()` - 18 edges
-9. `main()` - 18 edges
-10. `table()` - 18 edges
+8. `table()` - 18 edges
+9. `th()` - 18 edges
+10. `main()` - 18 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Architecture` --references--> `DataNotLoadedError`  [INFERRED]
-  AGENTS.md → pipelines/f1_common.py
-- `Architecture` --references--> `canonical_team()`  [INFERRED]
-  AGENTS.md → pipelines/f1_common.py
-- `Architecture` --references--> `circuit_type_id()`  [INFERRED]
-  AGENTS.md → pipelines/f1_common.py
-- `Architecture` --references--> `recency_sample_weights()`  [INFERRED]
-  AGENTS.md → pipelines/f1_common.py
-- `Architecture` --references--> `training_rounds()`  [INFERRED]
+- `Model profiles` --references--> `train_or_load()`  [INFERRED]
+  README.md → pipelines/f1_common.py
+- `Architecture` --references--> `settled()`  [INFERRED]
+  AGENTS.md → site/championship.js
+- `Architecture` --references--> `openIndex()`  [INFERRED]
+  AGENTS.md → site/common.js
+- `Architecture` --references--> `tooEarly()`  [INFERRED]
+  AGENTS.md → site/common.js
+- `Tests` --references--> `train_or_load()`  [INFERRED]
   AGENTS.md → pipelines/f1_common.py
 
 ## Import Cycles
 - None detected.
 
-## Communities (82 total, 19 thin omitted)
+## Communities (76 total, 21 thin omitted)
 
 ### Community 0 - "predict_fantasy.py"
-Cohesion: 0.11
-Nodes (9): backtest_report(), collect_season(), final_report(), load_upcoming_round_checked(), load_upcoming_round_prequali(), main(), optimize_team(), _prequali_note() (+1 more)
+Cohesion: 0.06
+Nodes (32): backtest_records(), backtest_report(), blend_drivers(), build_features(), calculate_constructor_fantasy_points(), calculate_driver_fantasy_points(), canonical_team(), collect_season() (+24 more)
 
 ### Community 1 - "Architecture"
 Cohesion: 0.09
@@ -141,15 +134,15 @@ Nodes (10): _collect_failing(), _schedule_row(), test_collect_season_caps_the_to
 
 ### Community 4 - "common.js"
 Cohesion: 0.09
-Nodes (91): KINDS, MODELS, number(), pointsTable(), record(), settled(), standings(), titlePicks() (+83 more)
+Nodes (92): KINDS, MODELS, number(), pointsTable(), record(), settled(), standings(), titlePicks() (+84 more)
 
 ### Community 5 - "refresh-data.yml"
 Cohesion: 0.18
 Nodes (11): concurrency, cancel-in-progress, group, jobs, refresh, name, permissions, contents (+3 more)
 
 ### Community 6 - "predict_grid.py"
-Cohesion: 0.10
-Nodes (20): add_train_seasons_args(), trains_on_both(), add_upcoming_round(), anchor_value(), backtest_records(), backtest_report(), blend_frames(), blend_record() (+12 more)
+Cohesion: 0.13
+Nodes (16): previous_season_data(), rank_corr(), add_upcoming_round(), anchor_value(), backtest_records(), backtest_report(), blend_frames(), blend_record() (+8 more)
 
 ### Community 7 - "test_race_pipeline.py"
 Cohesion: 0.07
@@ -160,8 +153,8 @@ Cohesion: 0.06
 Nodes (29): _champion_pool(), _extras_features(), _milestone_features(), _race_season_raw(), _stub_ergast(), _stub_sessions(), test_actual_drivers_is_a_set_of_achievers(), test_add_championship_columns_2021_sprint_points() (+21 more)
 
 ### Community 9 - "Formula 1 Race & Grid Predictor"
-Cohesion: 0.04
-Nodes (43): Build / Update, Commands, Corpus Coverage, Environment, Fast Path (Existing Graph), File layout, graphify, graphify — Codebase Knowledge Graph (+35 more)
+Cohesion: 0.15
+Nodes (13): Codebase knowledge graph, Data and caching model, Feature sets and project logic, Formula 1 Race & Grid Predictor, Future work / backlog, Important project files, License, Model profiles (+5 more)
 
 ### Community 10 - "pytest"
 Cohesion: 0.08
@@ -170,10 +163,6 @@ Nodes (25): concurrency, cancel-in-progress, group, jobs, pytest, python-version
 ### Community 11 - "test_championship_pipeline.py"
 Cohesion: 0.09
 Nodes (23): _raw_season(), _seasons(), test_backtest_first_season_scopes_the_evaluated_seasons(), test_backtest_records_carry_blend_fields(), test_backtest_records_score_against_final_standings(), test_baseline_projection_is_the_run_rate(), test_blend_projection_averages_both_lanes(), test_complete_season_years_applies_the_completeness_rule() (+15 more)
-
-### Community 12 - "test_webapp_common.py"
-Cohesion: 0.06
-Nodes (3): test_custom_race_runs_without_fastf1(), test_pipeline_cli_help(), test_get_schedule_serves_the_last_good_copy_when_the_refresh_fails()
 
 ### Community 13 - "opencode"
 Cohesion: 0.08
@@ -189,55 +178,55 @@ Nodes (12): capture_stdout(), _update_element(), write(), write_raw(), load_seas
 
 ### Community 16 - "predict_custom_race.py"
 Cohesion: 0.10
-Nodes (16): backtest_records(), backtest_report(), blend_frames(), build_features(), bundled_years(), custom_features(), custom_predictions(), load_data() (+8 more)
+Nodes (17): backtest_records(), backtest_report(), blend_frames(), blend_record(), build_features(), bundled_years(), custom_features(), custom_predictions() (+9 more)
 
 ### Community 17 - "DataFrame"
-Cohesion: 0.18
-Nodes (6): canonical_team(), clean_practice_laps(), practice_features(), practice_session_frame(), teammate_value(), training_rounds()
+Cohesion: 0.16
+Nodes (7): clean_practice_laps(), collect_season(), practice_features(), practice_session_frame(), teammate_value(), collect_season(), collect_season()
 
 ### Community 18 - "compare.py"
-Cohesion: 0.08
-Nodes (19): fastf1 gotchas, load(), main(), make_train_model(), paired(), patched(), report(), run() (+11 more)
+Cohesion: 0.12
+Nodes (12): fastf1 gotchas, DataNotLoadedError, ErgastError, RateLimitExceededError, RequestException, collect_year(), main(), missing_rounds() (+4 more)
 
-### Community 19 - "numpy"
-Cohesion: 0.19
-Nodes (7): importance_scores(), backtest_records(), blend_drivers(), final_predictions(), predict_constructors_from_drivers(), predict_drivers(), _train_rounds_count()
+### Community 19 - "compare.py"
+Cohesion: 0.20
+Nodes (7): load(), main(), make_train_model(), paired(), patched(), report(), run()
 
 ### Community 20 - "test_f1_common.py"
 Cohesion: 0.09
 Nodes (3): _quali_results(), test_best_quali_seconds(), test_pole_seconds()
 
 ### Community 21 - "test_static_site.py"
-Cohesion: 0.16
-Nodes (9): _keys(), _script(), test_browser_optimizer_matches_the_pipeline(), test_every_feature_has_a_readable_name(), test_every_milestone_and_championship_has_a_page(), test_pages_offer_the_training_seasons(), test_pages_share_the_navigation(), test_schema_version_matches_the_export() (+1 more)
+Cohesion: 0.10
+Nodes (12): fetch(), main(), package_files(), _keys(), _script(), test_browser_optimizer_matches_the_pipeline(), test_every_feature_has_a_readable_name(), test_every_milestone_and_championship_has_a_page() (+4 more)
 
 ### Community 22 - "test_export_predictions.py"
 Cohesion: 0.12
 Nodes (11): _strict_load(), test_championship_export(), test_custom_export_lists_every_race(), test_every_completed_round_is_exported(), test_exported_custom_race_runs_on_its_own(), test_exports_latest_and_next(), test_extras_export(), test_fantasy_export_supports_any_budget() (+3 more)
 
-### Community 23 - "vprint"
-Cohesion: 0.14
-Nodes (10): rank_corr(), blend_record(), backtest_records(), blend_frames(), blend_record(), final_predictions(), podium_points(), predict_round() (+2 more)
+### Community 23 - "AGENTS.md"
+Cohesion: 0.20
+Nodes (8): Commands, Determinism, Environment, File layout, graphify, Notebook verification, Repo, make_model()
 
-### Community 24 - "blend_scores"
-Cohesion: 0.17
-Nodes (8): blend_scores(), backtest_records(), baseline_projection(), blend_projection(), final_predictions(), final_report(), predict_snapshot(), _rank_frame()
+### Community 24 - "predict_championship.py"
+Cohesion: 0.06
+Nodes (31): backtest_records(), backtest_report(), baseline_projection(), blend_projection(), build_features(), build_snapshots(), bundled_season_years(), collect_season() (+23 more)
 
 ### Community 25 - "predict_race.py"
-Cohesion: 0.13
-Nodes (20): previous_season_data(), add_upcoming_round(), backtest_report(), build_features(), collect_season(), load_completed_round(), load_upcoming_round(), load_upcoming_round_checked() (+12 more)
+Cohesion: 0.09
+Nodes (26): add_upcoming_round(), backtest_records(), backtest_report(), blend_frames(), blend_record(), build_features(), collect_season(), final_predictions() (+18 more)
 
 ### Community 26 - "predict_extras.py"
-Cohesion: 0.13
-Nodes (15): add_championship_columns(), backtest_report(), build_features(), champion_history(), _champion_history_frame(), collect_season(), final_report(), _finished_like() (+7 more)
+Cohesion: 0.10
+Nodes (20): add_championship_columns(), backtest_report(), build_features(), champion_history(), _champion_history_frame(), final_report(), _finished_like(), _hit_rate() (+12 more)
 
 ### Community 27 - "recency_sample_weights"
 Cohesion: 0.15
 Nodes (9): actual_drivers(), backtest_records(), baseline_pick(), final_predictions(), predict_round(), target_rows(), train_model(), _train_rounds_count() (+1 more)
 
 ### Community 28 - "vprint"
-Cohesion: 0.13
-Nodes (8): What the Graph Captures, collect_season(), format_params(), setup(), tune_classifier(), tune_hyperparameters(), vprint(), final_report()
+Cohesion: 0.09
+Nodes (13): What the Graph Captures, format_params(), _load_cached_model(), make_classifier(), _model_cache_key(), _prune_model_cache(), setup(), _store_cached_model() (+5 more)
 
 ### Community 29 - "_synthetic_training_set"
 Cohesion: 0.14
@@ -247,21 +236,21 @@ Nodes (13): _synthetic_training_set(), test_train_or_load_cache_keys_separate_la
 Cohesion: 0.18
 Nodes (9): _features_frame(), test_backtest_records_carry_blend_fields(), test_blend_averages_both_lanes_projections(), test_build_features_teammate_h2h_and_experience(), test_train_and_predict_anchor_mode(), test_train_and_predict_direct_mode(), test_train_model_requires_training_data(), test_train_model_weights_recent_rounds_higher() (+1 more)
 
-### Community 31 - "export_predictions.py"
-Cohesion: 0.11
-Nodes (9): backtest_summary(), custom_payload(), export_custom(), export_kind(), grid_summary(), lineup(), main(), next_sprint() (+1 more)
+### Community 31 - "TODO / Ideas"
+Cohesion: 0.22
+Nodes (6): Data / features, Engineering, Maybe / exploratory, Modeling, TODO / Ideas, Web app
 
 ### Community 32 - "test_data_bundle.py"
-Cohesion: 0.19
-Nodes (8): _bundled(), test_bundled_seasons_have_full_grids(), test_every_bundled_season_has_the_required_schema(), test_fantasy_price_bundle_is_wellformed(), test_team_colors_bundle_is_wellformed(), test_the_repo_bundles_season_data(), test_bundled_team_colors_are_not_looked_up_again(), test_practice_gaps_are_reported()
+Cohesion: 0.31
+Nodes (6): _bundled(), test_bundled_seasons_have_full_grids(), test_every_bundled_season_has_the_required_schema(), test_fantasy_price_bundle_is_wellformed(), test_team_colors_bundle_is_wellformed(), test_the_repo_bundles_season_data()
 
 ### Community 33 - "webapp_common.py"
 Cohesion: 0.09
 Nodes (12): bold_row_style(), first_backtest_control(), log_expander(), model_profile_input(), on_community_cloud(), style_driver_team_columns(), target_selectbox(), team_by_driver() (+4 more)
 
-### Community 34 - "export_extras"
-Cohesion: 0.14
-Nodes (15): export_by_seasons(), add(), export_championship(), export_extras(), build(), export_fantasy(), export_grid(), export_race() (+7 more)
+### Community 34 - "export_predictions.py"
+Cohesion: 0.06
+Nodes (39): backtest_summary(), championship_backtest(), championship_payload(), clean(), custom_payload(), driver_rows(), export_by_seasons(), add() (+31 more)
 
 ### Community 38 - "_fit_lightness"
 Cohesion: 0.09
@@ -272,12 +261,12 @@ Cohesion: 0.18
 Nodes (11): wait-on-limit, years, workflow_dispatch, default, description, required, type, inputs (+3 more)
 
 ### Community 42 - "importance_scores"
-Cohesion: 0.15
-Nodes (7): importance_report(), importance_scores(), recency_sample_weights(), round_fit_options(), importance_frame(), importance_frame(), importance_frame()
+Cohesion: 0.12
+Nodes (9): blend_scores(), importance_report(), importance_scores(), recency_sample_weights(), round_fit_options(), importance_frame(), importance_frame(), importance_frame() (+1 more)
 
-### Community 43 - "DataFrame"
-Cohesion: 0.18
-Nodes (6): calculate_constructor_fantasy_points(), history_pool(), load_upcoming_round(), _round_key(), train_model(), usable_features()
+### Community 43 - "graphify — Codebase Knowledge Graph"
+Cohesion: 0.25
+Nodes (8): Build / Update, Corpus Coverage, Fast Path (Existing Graph), graphify — Codebase Knowledge Graph, Querying, Setup (one-time per machine), Tips, When to use it
 
 ### Community 44 - "with"
 Cohesion: 0.18
@@ -289,7 +278,7 @@ Nodes (10): _loader_frame(), test_collect_season_refetches_an_incomplete_cached_
 
 ### Community 46 - "f1_common.py"
 Cohesion: 0.07
-Nodes (17): Determinism, apply_model_cache(), apply_verbosity(), circuit_type_id(), _load_cached_model(), make_classifier(), make_model(), _model_cache_key() (+9 more)
+Nodes (14): add_model_cache_args(), add_train_seasons_args(), add_verbosity_args(), apply_model_cache(), apply_verbosity(), canonical_team(), circuit_type_id(), normalise_event() (+6 more)
 
 ### Community 47 - "test_custom_race_pipeline.py"
 Cohesion: 0.36
@@ -299,9 +288,9 @@ Nodes (4): _season(), test_build_features_teammate_h2h_experience_and_circuit(),
 Cohesion: 0.20
 Nodes (4): _bundled_team_colors(), expand_team_aliases(), get_schedule(), team_colors()
 
-### Community 53 - "fantasy_payload"
-Cohesion: 0.17
-Nodes (11): championship_payload(), clean(), extras_payload(), fantasy_payload(), grid_payload(), importances(), race_payload(), resolve() (+3 more)
+### Community 53 - "Pipeline architecture"
+Cohesion: 0.29
+Nodes (7): 1) Race pipeline (`pipelines/predict_race.py`), 2) Grid pipeline (`pipelines/predict_grid.py`), 3) Championship pipeline (`pipelines/predict_championship.py`), 4) Milestone pipeline (`pipelines/predict_extras.py`), 5) Fantasy optimizer (`pipelines/predict_fantasy.py`), 6) Custom race pipeline (`pipelines/predict_custom_race.py`), Pipeline architecture
 
 ### Community 54 - "export"
 Cohesion: 0.29
@@ -321,19 +310,11 @@ Nodes (6): on, push, schedule, branches, paths, cron
 
 ### Community 58 - "fastf1"
 Cohesion: 0.15
-Nodes (13): best_quali_seconds(), pole_seconds(), first_retirements(), load_completed_round(), load_upcoming_round(), _merge_weekend_features(), race_lap_facts(), sprint_quali_features() (+5 more)
-
-### Community 59 - "main"
-Cohesion: 0.16
-Nodes (7): add_model_cache_args(), add_verbosity_args(), collect_season(), load_feature_seasons(), main(), resolve_target(), season_is_complete()
-
-### Community 60 - "get_prices"
-Cohesion: 0.18
-Nodes (6): get_prices(), load_price_table(), _official_constructor_price(), _official_gamedays(), official_price_snapshot(), _read_json()
+Nodes (17): best_quali_seconds(), pole_seconds(), first_retirements(), load_completed_round(), load_upcoming_round(), _merge_weekend_features(), race_lap_facts(), sprint_quali_features() (+9 more)
 
 ### Community 61 - "session_utc"
-Cohesion: 0.18
-Nodes (12): opener_pending(), session_utc(), utc_now(), is_sprint_weekend(), practice_done_by(), _prequali_note(), resolve_target(), season_complete() (+4 more)
+Cohesion: 0.24
+Nodes (8): completed_rounds(), opener_pending(), session_utc(), utc_now(), season_complete(), opener_ready(), practice_done_by(), resolve_target()
 
 ### Community 63 - "env"
 Cohesion: 0.33
@@ -351,47 +332,27 @@ Nodes (3): download(), prepare(), step()
 Cohesion: 0.21
 Nodes (7): full_season(), upcoming(), _full_weekend(), season(), upcoming(), test_the_new_season_replaces_the_old_after_its_first_race(), _weekend()
 
-### Community 67 - "Any"
-Cohesion: 0.22
-Nodes (5): build_features(), calculate_driver_fantasy_points(), canonical_team(), importance_frame(), is_finished_like()
-
-### Community 69 - "fetch_pyodide.py"
-Cohesion: 0.25
-Nodes (3): fetch(), main(), package_files()
-
-### Community 70 - "load_training_seasons"
-Cohesion: 0.24
-Nodes (6): bundled_season_years(), complete_season_years(), completed_season_rounds(), load_training_seasons(), schedule_loader(), read_season_csv()
-
-### Community 71 - "predict_championship.py"
-Cohesion: 0.29
-Nodes (6): backtest_report(), _finished_like(), _first_correct(), _rate(), _season_points(), sprint_points_map()
-
-### Community 72 - "build_snapshots"
-Cohesion: 0.22
-Nodes (5): build_features(), build_snapshots(), _driver_snapshots(), _team_rounds(), _team_snapshots()
-
-### Community 73 - "position"
-Cohesion: 0.29
-Nodes (4): championship_backtest(), driver_rows(), lane_predictions(), position()
+### Community 67 - "Running the project"
+Cohesion: 0.50
+Nodes (4): CLI pipelines, Predictions site, Running the project, Streamlit app
 
 ## Knowledge Gaps
-- **19 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **21 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Architecture` connect `Architecture` to `predict_fantasy.py`, `common.js`, `Formula 1 Race & Grid Predictor`, `capture_stdout`, `predict_custom_race.py`, `DataFrame`, `compare.py`, `numpy`, `vprint`, `blend_scores`, `predict_race.py`, `predict_extras.py`, `recency_sample_weights`, `vprint`, `webapp_common.py`, `_fit_lightness`, `importance_scores`, `DataFrame`, `f1_common.py`, `get_schedule`, `fantasy_payload`, `fastf1`, `main`, `session_utc`, `fetch_pyodide.py`, `build_snapshots`, `completed_rounds`, `season_inputs`?**
-  _High betweenness centrality (0.178) - this node is a cross-community bridge._
+- **Why does `Architecture` connect `Architecture` to `predict_fantasy.py`, `common.js`, `predict_grid.py`, `capture_stdout`, `predict_custom_race.py`, `compare.py`, `test_static_site.py`, `AGENTS.md`, `predict_championship.py`, `predict_race.py`, `predict_extras.py`, `recency_sample_weights`, `vprint`, `webapp_common.py`, `export_predictions.py`, `_fit_lightness`, `importance_scores`, `f1_common.py`, `get_schedule`, `fastf1`, `session_utc`, `season_inputs`?**
+  _High betweenness centrality (0.132) - this node is a cross-community bridge._
 - **Are the 82 inferred relationships involving `Architecture` (e.g. with `add_model_cache_args()` and `add_verbosity_args()`) actually correct?**
   _`Architecture` has 82 INFERRED edges - model-reasoned connections that need verification._
 - **Should `predict_fantasy.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.11333333333333333 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.055135135135135134 - nodes in this community are weakly interconnected._
 - **Why does `openIndex()` connect `common.js` to `Architecture`?**
-  _High betweenness centrality (0.067) - this node is a cross-community bridge._
+  _High betweenness centrality (0.051) - this node is a cross-community bridge._
 - **Should `Architecture` be split into smaller, more focused modules?**
   _Cohesion score 0.08666666666666667 - nodes in this community are weakly interconnected._
-- **Why does `train_or_load()` connect `f1_common.py` to `Architecture`, `_fit_lightness`, `predict_grid.py`, `DataFrame`, `train_model`, `predict_custom_race.py`, `vprint`, `recency_sample_weights`, `vprint`?**
-  _High betweenness centrality (0.050) - this node is a cross-community bridge._
+- **Why does `train_or_load()` connect `vprint` to `predict_fantasy.py`, `Architecture`, `_fit_lightness`, `predict_grid.py`, `Formula 1 Race & Grid Predictor`, `f1_common.py`, `predict_custom_race.py`, `AGENTS.md`, `predict_championship.py`, `predict_race.py`, `recency_sample_weights`?**
+  _High betweenness centrality (0.049) - this node is a cross-community bridge._
 - **Should `_schedule_row` be split into smaller, more focused modules?**
   _Cohesion score 0.13333333333333333 - nodes in this community are weakly interconnected._

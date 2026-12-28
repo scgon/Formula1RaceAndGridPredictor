@@ -151,13 +151,17 @@ export function sortableTable(heads, columns, rows, lead, sorted, up = true) {
   return holder;
 }
 
-/** Redraws an SVG whenever the width it has to fill changes. */
-function responsive(draw) {
-  const box = h("div");
+/** Redraws an SVG whenever the width it has to fill changes. One that needs at
+    least `min` pixels scrolls sideways where there are fewer. */
+function responsive(draw, min = 0) {
+  const box = h("div", { class: min ? "pan" : null });
   let width = 0;
   new ResizeObserver(([entry]) => {
-    const next = Math.round(entry.contentRect.width);
-    if (next > 0 && next !== width) box.replaceChildren(draw((width = next)));
+    const next = Math.round(Math.max(min, entry.contentRect.width));
+    if (entry.contentRect.width <= 0 || next === width) return;
+    const svg = draw((width = next));
+    if (min) svg.style.width = `${next}px`;
+    box.replaceChildren(svg);
   }).observe(box);
   return box;
 }
@@ -195,20 +199,25 @@ function follow(svg, group, text, readout) {
 /** `from` and `to` name the fields holding the place before and after;
     `boxes` paints grid boxes and a chequered line, as for a race. `cuts` are
     [place, text] lines, `describe` and `note` give a driver's readout and the
-    small print beside the result. */
-export function orderChart({ drivers, lane, finished, from, to, heads, label, cuts, boxes, describe, note, readout }) {
+    small print beside the result. `compare` lists {key, name} models to draw
+    side by side; without it the chart shows `lane` alone. */
+export function orderChart({ drivers, lane, compare, finished, from, to, heads, label, cuts, boxes, describe, note, readout }) {
+  const models = compare ?? [{ key: lane, name: heads[1] }];
+  const placed = (d, key) => d.predictions[key]?.position ?? null;
   return responsive((width) => {
     const count = Math.max(drivers.length, ...drivers.flatMap((d) => [d[from] ?? 0, d[to] ?? 0]));
     const bottom = TOP + count * ROW;
     const y = (n) => TOP + (n - 0.5) * ROW;
     const [boxL, boxR] = [24, 72];
     const line = width - (finished ? 92 : 98);
-    const mid = finished ? (boxR + line) / 2 : line;
+    // evenly spaced; with no result to lead to, the last column takes its place
+    const mids = models.map((_, i) => boxR + ((line - boxR) * (i + 1)) / (models.length + (finished ? 1 : 0)));
     const svg = s("svg", {
       viewBox: `0 0 ${width} ${bottom + 4}`, height: bottom + 4, role: "img", "aria-label": label,
     });
 
-    for (const [text, x, anchor] of [[heads[0], boxL, "start"], [heads[1], mid, "middle"],
+    for (const [text, x, anchor] of [[heads[0], boxL, "start"],
+      ...models.map(({ name }, i) => [name, mids[i], "middle"]),
       ...(finished ? [[heads[2], line + 12, "start"]] : [])])
       svg.append(s("text", { x, y: 14, "text-anchor": anchor, class: "minor" }, text));
     for (const [after, text] of cuts) {
@@ -232,15 +241,26 @@ export function orderChart({ drivers, lane, finished, from, to, heads, label, cu
       const bend = (x2 - x1) / 2;
       return `M${x1},${y1}C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}`;
     };
-    // best predicted last, so the top three's lines end up on top
-    for (const d of byPosition(drivers, lane).reverse()) {
-      const at = d.predictions[lane].position;
+    // the top three of the result, or of the chosen prediction while there is none
+    const top = (d) => {
+      const at = finished ? d[to] : placed(d, lane);
+      return at !== null && at <= 3;
+    };
+    const rank = (d) => placed(d, lane) ?? count + 1;
+    // highlighted last, so their lines end up on top
+    const order = drivers.filter((d) => models.some(({ key }) => placed(d, key) !== null))
+      .sort((a, b) => top(a) - top(b) || rank(b) - rank(a));
+    for (const d of order) {
       const [start, end] = [d[from], d[to]];
-      const paths = [];
-      if (start !== null) paths.push(curve(boxR + 3, y(start), mid - 24, y(at)));
-      if (finished && end !== null) paths.push(curve(mid + 24, y(at), line - 9, y(end)));
+      const stops = models.map(({ key }, i) => ({ x: mids[i], at: placed(d, key) })).filter((stop) => stop.at !== null);
+      const points = [
+        ...(start === null ? [] : [{ out: boxR + 3, y: y(start) }]),
+        ...stops.map(({ x, at }) => ({ in: x - 24, out: x + 24, y: y(at) })),
+        ...(finished && end !== null ? [{ in: line - 9, y: y(end) }] : []),
+      ];
+      const paths = points.slice(1).map((point, i) => curve(points[i].out, points[i].y, point.in, point.y));
       const small = finished && note?.(d);
-      const group = s("g", { class: at <= 3 ? "car top" : "car" },
+      const group = s("g", { class: top(d) ? "car top" : "car" },
         paths.map((path) => [s("path", { d: path, class: "track", stroke: color(d) }),
           s("path", { d: path, class: "hit" })]).flat(),
         start !== null && [
@@ -248,17 +268,18 @@ export function orderChart({ drivers, lane, finished, from, to, heads, label, cu
           // the painted start box: closed ahead of the car, open behind it
           boxes && s("path", { d: `M${boxR - 14},${y(start) - 10}H${boxR}V${y(start) + 10}H${boxR - 14}`, class: "gridbox" }),
           s("text", { x: boxL + 2, y: y(start) + 5 }, d.driver)].filter(Boolean),
-        s("rect", { x: mid - 22, y: y(at) - 12, width: 44, height: 24, class: "plate" }),
-        s("text", { x: mid, y: y(at) + 5, "text-anchor": "middle" }, d.driver),
+        stops.map(({ x, at }) => [s("rect", { x: x - 22, y: y(at) - 12, width: 44, height: 24, class: "plate" }),
+          s("text", { x, y: y(at) + 5, "text-anchor": "middle" }, d.driver)]).flat(),
         finished && end !== null && [
           s("rect", { x: line + 10, y: y(end) - 12, width: 34, height: 24, class: "plate" }),
           s("text", { x: line + 12, y: y(end) + 5 }, d.driver),
           small && s("text", { x: line + 46, y: y(end) + 5, class: "minor" }, small)].filter(Boolean));
-      follow(svg, group, describe(d, lane), readout);
+      const all = compare && models.map(({ key, name }) => `${name} ${place(placed(d, key))}`).join(", ");
+      follow(svg, group, all ? `${describe(d, lane)} All models: ${all}.` : describe(d, lane), readout);
       svg.append(group);
     }
     return svg;
-  });
+  }, compare ? 500 : 0);
 }
 
 /** Without a starting order there is no journey to draw: show how close the
@@ -430,11 +451,20 @@ export function importance(lists, about, digits = 2) {
 
 // --- page ------------------------------------------------------------------------
 
-export function modelSwitch(models, lanes, state) {
+/** The models to draw together, or null while the reader is looking at one.
+    The championship's current pace is the rule to beat, not a model. */
+export function compared(models, lanes, state) {
+  const keys = lanes.filter((key) => key !== "baseline");
+  return state.all && keys.length > 1 ? keys.map((key) => ({ key, name: models[key].name })) : null;
+}
+
+export function modelSwitch(models, lanes, state, comparable = true) {
   return lanes.length > 1 && h("fieldset", { class: "switch" }, h("legend", null, "Model"),
     h("div", null, lanes.map((m) =>
       h("label", null, h("input", { type: "radio", name: "model", value: m, checked: m === state.lane,
         onchange: () => { state.pick(m); } }), models[m].name))),
+    comparable && h("label", { class: "compare" }, h("input", { type: "checkbox", id: "compare", checked: state.all,
+      onchange: (e) => { state.compare(e.target.checked); } }), "Show all models on the graphs"),
     h("span", { class: "quiet" }, models[state.lane].about));
 }
 
@@ -578,16 +608,25 @@ export function modelState(query, models, data, render) {
   data.lanes = Object.keys(models).filter((m) => data.lanes.includes(m)); // one order everywhere
   const wanted = query.get("model");
   const preferred = data.recommended_lane ?? "blend";
+  const redraw = (selector) => {
+    history.replaceState(null, "", `?${query}`);
+    const scroll = scrollY;
+    render();
+    document.querySelector(selector).focus({ preventScroll: true });
+    scrollTo(0, scroll);
+  };
   const state = {
+    all: query.get("compare") === "all",
+    compare(on) {
+      state.all = on;
+      on ? query.set("compare", "all") : query.delete("compare");
+      redraw("#compare");
+    },
     lane: data.lanes.includes(wanted) ? wanted : data.lanes.includes(preferred) ? preferred : data.lanes[0],
     pick(lane) {
       state.lane = lane;
       query.set("model", lane);
-      history.replaceState(null, "", `?${query}`);
-      const scroll = scrollY;
-      render();
-      document.querySelector(`input[value="${lane}"]`).focus({ preventScroll: true });
-      scrollTo(0, scroll);
+      redraw(`input[value="${lane}"]`);
     },
   };
   return state;
