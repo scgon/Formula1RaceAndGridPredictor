@@ -102,7 +102,7 @@ def test_pyodide_download_is_verified(monkeypatch, tmp_path):
 def test_not_found_page_works_at_any_depth():
     html = (SITE / "404.html").read_text(encoding="utf-8")
     links = [link for link in re.findall(r'href="([^"]+)"', html) if not link.startswith("data:")]
-    assert links == ["/style.css", "/", *(f"/{name}.html" for name in list(PAGES)[1:])]
+    assert links == ["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/style.css", "/", *(f"/{name}.html" for name in list(PAGES)[1:])]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
