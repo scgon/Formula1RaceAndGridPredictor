@@ -1,7 +1,7 @@
 // The race page: the predicted finishing order against the grid and the result.
-import { byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+import { asphalt, byPosition, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
   openIndex, orderChart, percent, place, plural, projectionChart, scoreTable, show, sortableTable, start,
-  table, td, th, topThree } from "./common.js";
+  table, td, th, tooEarly, topThree } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the finishes projected by the other two models." },
@@ -68,7 +68,7 @@ function raceTable(race, lane) {
 
 function record(race, lane) {
   const { summary, rounds } = race.backtest;
-  const section = h("section", null, h("h2", null, "Track record this season"));
+  const section = h("section", null, h("h2", null, `Track record in ${race.season}`));
   if (!summary) {
     section.append(h("p", null, "There aren't enough completed races yet to score the models."));
     return section;
@@ -111,21 +111,22 @@ function record(race, lane) {
 start(async () => {
   const files = await openIndex("race");
   const file = files.choose();
+  if (!file) return tooEarly(files, "Race");
   const race = await files.load(file);
-  files.links(undefined, file);
+  files.picker(undefined, file);
   const render = () => {
     const { lane } = state;
     const readout = h("p", { class: "readout" }, "Point at or tap a driver to follow them.");
     show(`${race.event} ${race.season}: F1 race prediction`,
-      h("h1", null, race.event),
+      asphalt(h("h1", null, race.event),
       h("p", null, `${race.season} season, round ${race.round}. `, EXPLAIN[race.grid_pending ? "pending" : race.mode]),
-      files.index.latest && !files.index.next && h("p", { class: "notice" },
+      files.isLast(undefined, file) && h("p", { class: "notice" },
         "There's no upcoming race to predict. The next prediction appears once a new season's first race has been run, because the models need a race to learn from."),
       race.training.train_rounds < 2 && h("p", { class: "notice" },
-        "Only one race has been run this season, so the models can do little more than repeat the starting order."),
+        "The models had only one race of this season to learn from, so they could do little more than repeat the starting order."),
       modelSwitch(MODELS, race.lanes, state),
       h("div", { class: "lead" }, h("div", null, readout, chart(race, lane, readout)),
-        h("aside", null, podiumPicks(race, lane))),
+        h("aside", null, podiumPicks(race, lane)))),
       h("section", null, h("h2", null, race.mode === "post" ? "Predictions against the result" : "Full prediction"),
         raceTable(race, lane)),
       record(race, lane),

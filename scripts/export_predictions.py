@@ -5,6 +5,7 @@
     site/data/championship/{year}-{round}-{drivers|constructors}.json
     site/data/extras/{year}-{round}-{milestone}.json
     site/data/custom/{year}.json and site/data/custom/app/
+    site/data/previous/  the season before, with the same folders except custom
 
     python scripts/export_predictions.py
     python scripts/export_predictions.py --only race grid
@@ -14,10 +15,11 @@ The custom race has no prediction to export: its page runs the pipeline in the
 browser, so `custom` holds what that takes, the entrants of every race and
 copies of the pipeline's code and CSVs. It ignores --season and --rounds.
 
-By default each other pipeline exports the latest completed round and the next one
-on the calendar. The championship has no next round (a race that has not run
-says nothing about the standings), and the sprint milestones use the latest
-and next sprint weekend instead.
+By default each other pipeline exports every completed round of the season it
+can predict (the first few have too little before them) and the next one on the
+calendar. The championship has no next round (a race that has not run says
+nothing about the standings), and the sprint milestones use the sprint weekends
+only.
 
 The numbers are the ones the web app shows at its default settings (fast
 profile, default first backtest round, $100M fantasy budget). Each pipeline
@@ -115,6 +117,18 @@ def resolve(module, data, year, schedule, rnd, **extra):
         SimpleNamespace(next=rnd is None, predict_round=rnd, **extra), year, schedule, data)
 
 
+def season_backtest(shared, mode, compute):
+    """The backtest records, computed once for all the completed rounds of a
+    season: it covers the whole season, whichever round is predicted. `shared`
+    is a dict those rounds pass along; an upcoming round adds its own row to
+    the data, so it always computes its own."""
+    if shared is None or mode != "post":
+        return compute()
+    if "records" not in shared:
+        shared["records"] = compute()
+    return shared["records"]
+
+
 # --- race ---------------------------------------------------------------------
 
 def driver_rows(pred, colors):
@@ -152,12 +166,13 @@ def backtest_summary(records):
     return summary
 
 
-def race_payload(data, year, schedule, *, rnd=None, colors=None):
+def race_payload(data, year, schedule, *, rnd=None, colors=None, shared=None):
     """The JSON document for one race; rnd=None means the next race."""
     target, mode, event = resolve(predict_race, data, year, schedule, rnd)
     data, resolved_mode = predict_race.add_upcoming_round(data, year, target, mode, event)
     features = predict_race.build_features(data)
-    records = predict_race.backtest_records(features, predict_race.MIN_TRAIN_ROUNDS, PROFILE)
+    records = season_backtest(shared, mode, lambda: predict_race.backtest_records(
+        features, predict_race.MIN_TRAIN_ROUNDS, PROFILE))
     pred = predict_race.final_predictions(
         features, target, PROFILE, models="direct" if resolved_mode == "prequali" else "both")
     lanes, drivers = driver_rows(pred, colors or {})
@@ -201,7 +216,7 @@ def grid_summary(records):
     return summary
 
 
-def grid_payload(data, year, schedule, *, rnd=None, colors=None):
+def grid_payload(data, year, schedule, *, rnd=None, colors=None, shared=None):
     """The JSON document for one qualifying; rnd=None means the next one."""
     colors = colors or {}
     target, mode, event = resolve(predict_grid, data, year, schedule, rnd)
@@ -210,7 +225,8 @@ def grid_payload(data, year, schedule, *, rnd=None, colors=None):
             year, target, event, data[data["round"] == data["round"].max()])
         data = pd.concat([data[data["round"] != target], upcoming], ignore_index=True)
     features = predict_grid.build_features(data)
-    records = predict_grid.backtest_records(features, predict_grid.MIN_TRAIN_ROUNDS, PROFILE)
+    records = season_backtest(shared, mode, lambda: predict_grid.backtest_records(
+        features, predict_grid.MIN_TRAIN_ROUNDS, PROFILE))
     pred = predict_grid.final_predictions(features, target, PROFILE)
     lanes = ["anchor", "direct", "blend"]
     predictions = lane_predictions({lane: pred[lane] for lane in lanes}, "driver",
@@ -325,7 +341,8 @@ def championship_payload(features, data, year, schedule, championship, *, rnd,
 
 # --- milestones ---------------------------------------------------------------
 
-def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, colors=None):
+def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, colors=None,
+                   shared=None):
     """The JSON document for one milestone; rnd=None means the next round.
     None when the round has nothing to score, such as a race milestone while
     the qualifying results are not published yet."""
@@ -348,8 +365,8 @@ def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, c
     if "error" in pred:
         print(f"{milestone}, round {target}: {pred['error']}")
         return None
-    records = predict_extras.backtest_records(
-        features, predict_extras.MIN_TRAIN_ROUNDS, PROFILE, milestone, history)
+    records = season_backtest(shared, mode, lambda: predict_extras.backtest_records(
+        features, predict_extras.MIN_TRAIN_ROUNDS, PROFILE, milestone, history))
     summary = None
     if records:
         frame = pd.DataFrame(records)
@@ -398,7 +415,7 @@ def lineup(team):
             **{key: team[key] for key in ("drs", "cost", "remaining", "points", "actual_points")}}
 
 
-def fantasy_payload(data, year, schedule, *, rnd=None, colors=None):
+def fantasy_payload(data, year, schedule, *, rnd=None, colors=None, shared=None):
     """The JSON document for one fantasy round; rnd=None means the next one.
     `drivers` and `constructors` hold every price and projection, so a page
     can pick a team for any budget without a model."""
@@ -408,8 +425,8 @@ def fantasy_payload(data, year, schedule, *, rnd=None, colors=None):
     # the fantasy pipeline reads the race pipeline's frame, loaders included
     data, resolved_mode = predict_race.add_upcoming_round(data, year, target, mode, event)
     features = predict_fantasy.build_features(data, year=year)
-    records = predict_fantasy.backtest_records(
-        features, predict_fantasy.MIN_TRAIN_ROUNDS, PROFILE, budget=budget, year=year)
+    records = season_backtest(shared, mode, lambda: predict_fantasy.backtest_records(
+        features, predict_fantasy.MIN_TRAIN_ROUNDS, PROFILE, budget=budget, year=year))
     pred = predict_fantasy.final_predictions(features, target, PROFILE, budget=budget, year=year)
     lanes = ["direct", "delta", "blend"]
     fields = {"points": "pred_points"}
@@ -468,14 +485,15 @@ def fantasy_payload(data, year, schedule, *, rnd=None, colors=None):
 
 # --- loading and writing ------------------------------------------------------
 
-def load_season(module, year=None, min_rounds=1):
+def load_season(module, year=None):
     """(year, schedule, data) of the requested season, or of the current one
-    (the previous one until the current season has `min_rounds` rounds)."""
+    (the previous one until the current season's first race is in). Every
+    pipeline switches at that point, so the site never mixes seasons."""
     requested = year or datetime.now().year
     for candidate in ([requested] if year else [requested, requested - 1]):
         schedule = fastf1.get_event_schedule(candidate, include_testing=False)
         data = module.collect_season(candidate, schedule)
-        if not data.empty and data["round"].nunique() >= min_rounds:
+        if not data.empty:
             return candidate, schedule, data
     raise SystemExit("not enough race data available")
 
@@ -509,14 +527,19 @@ def file_name(payload):
     return "-".join(parts) + ".json"
 
 
-def write_export(folder, payloads, latest, upcoming):
-    """Write the prediction files, then the index naming them."""
+def write_export(folder, payloads, latest, upcoming, season, first_round):
+    """Write the prediction files, then the index naming them. Early in a
+    season there may be none; the page then says that they start by
+    `first_round`, the first round that can be reviewed."""
     for payload in payloads:
         write_json(folder / file_name(payload), payload)
     keys = ("season", "round", "event", "championship", "milestone", "mode")
     index = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "season": season,
+        "previous": None,  # see export_kind
+        "first_round": first_round,
         "latest": latest,
         "next": upcoming,
         "races": [{**{key: p[key] for key in keys if key in p}, "file": file_name(p)}
@@ -526,20 +549,28 @@ def write_export(folder, payloads, latest, upcoming):
     return index
 
 
-def export_weekends(kind, module, build, out, year, rounds):
-    """Export the given rounds, or the latest and next one, of a pipeline
-    with one prediction per weekend. Returns the index."""
+def predictable(rounds, before):
+    """The completed rounds with at least `before` rounds to learn from; none
+    at the start of a season."""
+    return sorted(int(rnd) for rnd in rounds)[before:]
+
+
+def export_weekends(kind, module, build, out, year, rounds, before=1):
+    """Export the given rounds, or all completed ones and the next, of a
+    pipeline with one prediction per weekend. Returns the index."""
     year, schedule, data = load_season(module, year)
     colors = season_colors(year)
-    latest = int(data["round"].max())
-    payloads = [build(data, year, schedule, rnd=rnd, colors=colors)
-                for rnd in sorted(set(rounds or [latest]))]
+    shared = {}
+    payloads = [build(data, year, schedule, rnd=rnd, colors=colors, shared=shared)
+                for rnd in sorted(set(rounds or predictable(data["round"].unique(), before)))]
+    latest = file_name(payloads[-1]) if payloads and not rounds else None
     upcoming = None
-    if not rounds and next_round(module, data, year, schedule) is not None:
+    if (not rounds and data["round"].nunique() >= before
+            and next_round(module, data, year, schedule) is not None):
         upcoming = build(data, year, schedule, colors=colors)
         payloads.append(upcoming)
-    return write_export(out / kind, payloads, None if rounds else file_name(payloads[0]),
-                        file_name(upcoming) if upcoming else None)
+    return write_export(out / kind, payloads, latest,
+                        file_name(upcoming) if upcoming else None, year, before + 1)
 
 
 def export_race(out, year=None, rounds=None):
@@ -547,7 +578,8 @@ def export_race(out, year=None, rounds=None):
 
 
 def export_grid(out, year=None, rounds=None):
-    return export_weekends("grid", predict_grid, grid_payload, out, year, rounds)
+    return export_weekends("grid", predict_grid, grid_payload, out, year, rounds,
+                            before=2)  # the first round has no earlier qualifying to learn from
 
 
 def export_fantasy(out, year=None, rounds=None):
@@ -558,17 +590,19 @@ def export_championship(out, year=None, rounds=None):
     """`latest` maps each championship to its file; `next` is always null."""
     module = predict_championship
     # a projection needs MIN_TRAIN_ROUNDS completed rounds before its own
-    year, schedule, data = load_season(module, year, module.MIN_TRAIN_ROUNDS + 1)
+    year, schedule, data = load_season(module, year)
     colors = season_colors(year)
-    payloads, latest = [], {}
-    for championship in module.CHAMPIONSHIPS:
+    payloads, latest = [], dict.fromkeys(module.CHAMPIONSHIPS)
+    wanted = sorted(set(rounds or predictable(data["round"].unique(), module.MIN_TRAIN_ROUNDS)))
+    for championship in module.CHAMPIONSHIPS if wanted else ():
         features = module.load_feature_seasons(year, data, schedule, championship=championship)
         backtest = championship_backtest(features, championship, colors)
-        for rnd in sorted(set(rounds or [int(data["round"].max())])):
+        for rnd in wanted:
             payloads.append(championship_payload(features, data, year, schedule, championship,
                                                  rnd=rnd, backtest=backtest, colors=colors))
         latest[championship] = file_name(payloads[-1])
-    return write_export(out / "championship", payloads, None if rounds else latest, None)
+    return write_export(out / "championship", payloads, None if rounds else latest, None,
+                        year, module.MIN_TRAIN_ROUNDS + 1)
 
 
 def export_extras(out, year=None, rounds=None):
@@ -581,10 +615,12 @@ def export_extras(out, year=None, rounds=None):
     payloads, latest, upcoming = [], {}, {}
     for milestone in predict_extras.TARGETS:
         sprint = milestone.startswith("sprint_")
+        shared = {}
 
         def build(rnd):
             payload = extras_payload(data, year, schedule, milestone, rnd=rnd, colors=colors,
-                                     history=history if milestone == "champion" else None)
+                                     history=history if milestone == "champion" else None,
+                                     shared=shared)
             if payload is not None:
                 payloads.append(payload)
             return payload and file_name(payload)
@@ -595,12 +631,14 @@ def export_extras(out, year=None, rounds=None):
                     build(rnd)
             continue
         eligible = sprints if sprint else completed
-        latest[milestone] = build(int(max(eligible))) if eligible else None
+        # the champion model learns from past seasons, so it needs no round before
+        files = [build(rnd) for rnd in predictable(eligible, 0 if milestone == "champion" else 1)]
+        latest[milestone] = files[-1] if files else None
         rnd = (next_sprint(schedule) if sprint
                else next_round(predict_extras, data, year, schedule, milestone=milestone))
         upcoming[milestone] = build(rnd) if rnd is not None else None
     return write_export(out / "extras", payloads, None if rounds else latest,
-                        None if rounds else upcoming)
+                        None if rounds else upcoming, year, 2)
 
 
 def next_sprint(schedule):
@@ -670,6 +708,28 @@ EXPORTS = {
 }
 
 
+def export_kind(kind, out, year=None, rounds=None, keep_previous=False):
+    """Export one pipeline. Without a season or rounds that is the current
+    season, and the one before it into `previous/`, which has the same layout.
+    Only then does the current index name that season: the pages load nothing
+    of it until a reader asks. `keep_previous` reuses the files of an earlier
+    run, if they are of that season."""
+    index = EXPORTS[kind](out, year, rounds)
+    if kind == "custom" or year or rounds:
+        return index
+    previous = index["season"] - 1
+    # a season that isn't bundled would take hundreds of downloads
+    if previous in webapp_common.bundled_years(kind):
+        done = out / "previous" / kind / "index.json"
+        if not (keep_previous and done.exists()
+                and json.loads(done.read_text(encoding="utf-8")).get("season") == previous):
+            print(f"\n{kind}: the previous season, {previous}")
+            EXPORTS[kind](out / "previous", previous, None)
+        index["previous"] = previous
+        write_json(out / kind / "index.json", index)
+    return index
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Export predictions as JSON")
     parser.add_argument("--only", choices=list(EXPORTS), nargs="+", default=list(EXPORTS),
@@ -678,10 +738,13 @@ def main(argv=None):
                         help="season year (default: the current season, or the previous "
                              "one before its first race)")
     parser.add_argument("--rounds", type=int, nargs="+", default=None,
-                        help="export these rounds instead of the latest and next one "
+                        help="export these rounds instead of all completed ones and the next "
                              "(replaces the index)")
     parser.add_argument("--out", type=Path, default=ROOT / "site" / "data",
                         help="output directory (default: site/data/, where the static site reads it)")
+    parser.add_argument("--keep-previous", action="store_true",
+                        help="don't export the previous season again if its files are there "
+                             "(they only change with its data or the code)")
     f1_common.add_verbosity_args(parser)
     f1_common.add_model_cache_args(parser)
     args = parser.parse_args(argv)
@@ -691,7 +754,7 @@ def main(argv=None):
     failed = []
     for kind in args.only:
         try:
-            index = EXPORTS[kind](args.out, args.season, args.rounds)
+            index = export_kind(kind, args.out, args.season, args.rounds, args.keep_previous)
         except (Exception, SystemExit):  # the pipelines exit on a round they cannot predict
             traceback.print_exc()
             failed.append(kind)

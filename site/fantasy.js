@@ -1,6 +1,6 @@
 // The fantasy page: picks the best team for the reader's budget from the exported projections.
-import { footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch, nameTag, openIndex, percent, plural,
-  show, sortableTable, start, table, td, th } from "./common.js";
+import { asphalt, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch, nameTag, openIndex, percent, plural,
+  show, sortableTable, start, table, td, th, tooEarly } from "./common.js";
 import { bestTeams, cheapestTeam } from "./optimizer.js";
 
 const MODELS = {
@@ -43,7 +43,7 @@ function teamTable(team, post) {
 
 function record(data, lane, tagOf) {
   const { summary, rounds } = data.backtest;
-  const section = h("section", null, h("h2", null, "Track record this season"));
+  const section = h("section", null, h("h2", null, `Track record in ${data.season}`));
   if (!summary) {
     section.append(h("p", null, "There aren't enough completed races yet to score the models."));
     return section;
@@ -84,8 +84,9 @@ function record(data, lane, tagOf) {
 start(async () => {
   const files = await openIndex("fantasy");
   const file = files.choose();
+  if (!file) return tooEarly(files, "Fantasy");
   const data = await files.load(file);
-  files.links(undefined, file);
+  files.picker(undefined, file);
   const post = data.mode === "post";
   const assets = (list, key, get) => list.map((a) => ({ name: a[key], color: a.color, team: a.team, price: a.price,
     actual: a.actual_points, points: get(a) })).filter((a) => a.points !== null && a.points !== undefined);
@@ -152,16 +153,16 @@ start(async () => {
     pick();
 
     show(`${data.event} ${data.season}: F1 fantasy team`,
-      h("h1", null, data.event),
+      asphalt(h("h1", null, data.event),
       h("p", null, `The best fantasy team for ${data.season} round ${data.round}: five drivers, two constructors, and one driver whose points count twice. `,
         EXPLAIN[data.grid_pending ? "pending" : data.mode]),
-      files.index.latest && !files.index.next && h("p", { class: "notice" },
+      files.isLast(undefined, file) && h("p", { class: "notice" },
         "There's no upcoming race to pick a team for right now, so this is the latest one."),
       modelSwitch(MODELS, data.lanes, state),
       h("div", { class: "budget" }, h("label", { for: "budget" }, "Budget, $M"), amount, slider),
       problem, result,
       data.price_source === "bundled" && h("p", { class: "notice" },
-        "The official prices for this race weren't available, so these are older or estimated ones."),
+        "The official prices for this race weren't available, so these are older or estimated ones.")),
       h("section", null, h("h2", null, "Next best teams"), others),
       h("section", null, h("h2", null, "Every driver and constructor"),
         h("p", null, "✓ marks the team above."), boards,
