@@ -4,12 +4,17 @@
     site/data/{race,grid,fantasy}/{year}-{round}.json
     site/data/championship/{year}-{round}-{drivers|constructors}.json
     site/data/extras/{year}-{round}-{milestone}.json
+    site/data/custom/{year}.json and site/data/custom/app/
 
     python scripts/export_predictions.py
     python scripts/export_predictions.py --only race grid
     python scripts/export_predictions.py --season 2025 --rounds 12 13
 
-By default each pipeline exports the latest completed round and the next one
+The custom race has no prediction to export: its page runs the pipeline in the
+browser, so `custom` holds what that takes, the entrants of every race and
+copies of the pipeline's code and CSVs. It ignores --season and --rounds.
+
+By default each other pipeline exports the latest completed round and the next one
 on the calendar. The championship has no next round (a race that has not run
 says nothing about the standings), and the sprint milestones use the latest
 and next sprint weekend instead.
@@ -29,6 +34,7 @@ has not run yet.
 import argparse
 import json
 import os
+import shutil
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -47,6 +53,7 @@ import sklearn
 
 import f1_common
 import predict_championship
+import predict_custom_race
 import predict_extras
 import predict_fantasy
 import predict_grid
@@ -606,12 +613,60 @@ def next_sprint(schedule):
     return None
 
 
+#: What the custom-race pipeline needs to run, next to the season CSVs.
+CUSTOM_MODULES = ("f1_common.py", "predict_race.py", "predict_custom_race.py")
+
+
+def custom_payload(season, colors):
+    """Every race of one bundled season with its entrants in grid order (a
+    driver without a grid position last). `points` are the driver's title
+    points before the race, sprints included."""
+    data = predict_custom_race.load_season(season).sort_values(["round", "grid", "driver_number"])
+    won = (data["points"].fillna(0)
+           + data["sprint_finish"].map(predict_extras._sprint_points(season)).fillna(0))
+    data["points_before"] = won.groupby(data["driver"]).cumsum() - won
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "season": season,
+        "races": [{
+            "round": int(rnd),
+            "event": str(race["event"].iloc[0]),
+            "drivers": [{
+                "driver": row["driver"], "team": row["team"], "color": colors.get(row["team"]),
+                "grid": position(row["grid"]), "finish": position(row["finish"]),
+                "status": clean(row["status"]), "points": clean(row["points_before"]),
+            } for _, row in race.iterrows()],
+        } for rnd, race in data.groupby("round")],
+    }
+
+
+def export_custom(out, year=None, rounds=None):
+    """The first bundled season only trains: nothing comes before it."""
+    folder = out / "custom"
+    years = predict_custom_race.bundled_years()
+    files = [f"pipelines/{name}" for name in CUSTOM_MODULES] + [f"data/season_{y}.csv" for y in years]
+    for payload in [custom_payload(y, season_colors(y)) for y in years[1:]]:
+        write_json(folder / f"{payload['season']}.json", payload)
+    for name in files:
+        (folder / "app" / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f1_common.BASE_DIR / name, folder / "app" / name)
+    index = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "seasons": years[1:],
+        "files": files,
+    }
+    write_json(folder / "index.json", index)
+    return index
+
+
 EXPORTS = {
     "race": export_race,
     "grid": export_grid,
     "championship": export_championship,
     "extras": export_extras,
     "fantasy": export_fantasy,
+    "custom": export_custom,
 }
 
 
@@ -642,8 +697,10 @@ def main(argv=None):
             failed.append(kind)
             continue
         print(f"\nExported to {args.out / kind}:")
-        for race in index["races"]:
+        for race in index.get("races", []):
             print(f"  {race['file']}  {race['event']} ({race['mode']})")
+        if "seasons" in index:
+            print(f"  {index['seasons'][0]} to {index['seasons'][-1]}, {len(index['files'])} files to run")
     if failed:
         sys.exit(f"\nExport failed, previous files kept: {', '.join(failed)}")
 

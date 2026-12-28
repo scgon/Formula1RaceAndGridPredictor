@@ -2,6 +2,8 @@
 version, a readable name for everything a pipeline can report, and the same
 fantasy teams as the pipeline's optimizer."""
 
+import hashlib
+import io
 import json
 import re
 import shutil
@@ -13,6 +15,7 @@ import pandas as pd
 import pytest
 
 import export_predictions
+import fetch_pyodide
 import predict_championship
 import predict_extras
 import predict_fantasy
@@ -21,7 +24,7 @@ import predict_race
 
 SITE = Path(__file__).resolve().parents[1] / "site"
 PAGES = {"index": "race", "qualifying": "qualifying", "championship": "championship",
-         "milestones": "milestones", "fantasy": "fantasy"}
+         "milestones": "milestones", "fantasy": "fantasy", "custom": "custom"}
 
 
 def _script(name):
@@ -66,6 +69,34 @@ def test_cloudflare_headers_repeat_the_page_policy():
     page = re.search(r'Content-Security-Policy" content="([^"]+)"', (SITE / "index.html").read_text(encoding="utf-8"))[1]
     header = re.search(r"^  Content-Security-Policy: (.+)$", (SITE / "_headers").read_text(encoding="utf-8"), re.M)[1]
     assert header == f"{page}; frame-ancestors 'none'"
+
+
+def test_only_the_custom_race_worker_may_compile_webassembly():
+    rules = re.sub(r"^#.*\n", "", (SITE / "_headers").read_text(encoding="utf-8"), flags=re.M)
+    wider = [block for block in rules.split("\n\n") if "unsafe" in block]
+    assert len(wider) == 1 and wider[0].lstrip().startswith("/custom-worker.js\n  ! Content-Security-Policy\n")
+    assert re.findall(r"'(\S*unsafe\S*)'", wider[0]) == ["wasm-unsafe-eval"]
+
+
+def test_worker_uses_the_pyodide_that_is_downloaded():
+    assert f'const VERSION = "{fetch_pyodide.VERSION}";' in _script("custom-worker")
+
+
+def test_pyodide_packages_include_their_dependencies():
+    lock = {"packages": {name: {"file_name": f"{name}.whl", "sha256": name * 2, "depends": needs}
+                         for name, needs in {"a": ["B"], "b": ["c", "a"], "c": [], "other": []}.items()}}
+    assert fetch_pyodide.package_files(lock, ["a"]) == {"a.whl": "aa", "b.whl": "bb", "c.whl": "cc"}
+
+
+def test_pyodide_download_is_verified(monkeypatch, tmp_path):
+    monkeypatch.setattr(fetch_pyodide, "TARGET", tmp_path)
+    monkeypatch.setattr(fetch_pyodide.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"file"))
+    with pytest.raises(ValueError, match="SHA-256"):
+        fetch_pyodide.fetch("x", "0" * 64)
+    assert not list(tmp_path.iterdir())
+    good = hashlib.sha256(b"file").hexdigest()
+    assert fetch_pyodide.fetch("x", good) == 4
+    assert fetch_pyodide.fetch("x", good) == 0  # already there
 
 
 def test_not_found_page_works_at_any_depth():
