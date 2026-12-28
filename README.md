@@ -4,7 +4,9 @@ A Python project that predicts Formula 1 race results, qualifying grids, final c
 
 [![Tests](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml/badge.svg)](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml)
 
-Live app: https://formula1predictions.streamlit.app
+Predictions site: https://f1-predictions.scgon.workers.dev (updated every six hours)
+
+Live app: https://formula1predictions.streamlit.app (run any season, round and model setting yourself)
 
 ## Overview
 
@@ -48,10 +50,13 @@ The app and the CLI both use the same shared data-loading and training logic, so
 │   ├── grid_predictions.ipynb     # interactive qualifying pipeline notebook
 │   └── championship_predictions.ipynb  # interactive championship pipeline notebook
 ├── scripts/
-│   └── refresh_data.py            # refresh tracked season CSVs
+│   ├── refresh_data.py            # refresh tracked season CSVs
+│   ├── export_predictions.py      # export the predictions for the static site
+│   └── fetch_pyodide.py           # download the Python runtime of its custom race page
+├── site/                          # static predictions site (plain HTML/CSS/JS)
 ├── tests/                         # pytest suite (unit, data schema, smoke, AppTest)
 ├── .github/workflows/
-│   ├── refresh-data.yml           # scheduled CSV refresh + prediction export
+│   ├── refresh-data.yml           # scheduled CSV refresh + static site export and deploy
 │   ├── tests.yml                  # CI: runs the test suite on pushes and PRs
 │   └── opencode.yml               # optional /oc or /opencode comment workflow
 ├── data/                          # bundled season CSVs and team_colors.csv
@@ -80,7 +85,7 @@ The project uses fastf1 historical data plus a local cache layer:
   settings, same data) reuses the previously fitted model instead of
   retraining. Safe to delete at any time; `--no-model-cache` opts out
 - `scripts/refresh_data.py` regenerates or updates bundled CSVs when needed
-- The GitHub workflow in `.github/workflows/refresh-data.yml` refreshes the bundled data on a schedule and on code pushes, then exports the predictions with the static site as a downloadable artifact
+- The GitHub workflow in `.github/workflows/refresh-data.yml` refreshes the bundled data on a schedule and on code pushes, then exports the predictions and publishes the static site
 - The web app re-fetches the small event schedule at most every 12 hours rather
   than pinning it for the process lifetime. If a refresh fails, it serves the
   last good schedule and retries on a later rerun.
@@ -156,6 +161,16 @@ The app has seven pages:
 - Milestones & extras: pick one milestone model and review driver probabilities
 - Fantasy optimizer: select the highest-scoring legal roster under the budget cap
 - Custom race: build a hypothetical race from your own qualifying order and see how it would finish
+
+### Predictions site
+
+The static site in `site/` shows the latest predictions of every pipeline. Its custom race page runs the same Python pipeline in your browser. To view it locally:
+
+```bash
+python scripts/export_predictions.py   # predictions and data -> site/data/
+python scripts/fetch_pyodide.py        # Python for the custom race page (~40 MB) -> site/pyodide/
+python -m http.server 8765 --bind 127.0.0.1 --directory site
+```
 
 ### CLI pipelines
 

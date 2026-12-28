@@ -3,6 +3,8 @@ strict JSON output, each pipeline's latest/next index, the shapes before
 qualifying, and one pipeline failing without touching the others."""
 
 import json
+import subprocess
+import sys
 
 import numpy as np
 import pandas as pd
@@ -11,6 +13,7 @@ import pytest
 import export_predictions
 import f1_common
 import predict_championship
+import predict_custom_race
 import predict_extras
 import predict_fantasy
 import predict_grid
@@ -264,3 +267,48 @@ def test_one_failing_pipeline_does_not_stop_the_others(tmp_path, monkeypatch, ca
         export_predictions.main(["--only", "race", "grid", "--out", str(tmp_path)])
     assert "race" in str(stopped.value.code) and "grid" not in str(stopped.value.code)
     assert "2030-07.json" in capsys.readouterr().out
+
+
+def test_custom_export_lists_every_race(tmp_path):
+    index = export_predictions.export_custom(tmp_path)
+    assert index == _strict_load(tmp_path / "custom" / "index.json")
+    years = predict_custom_race.bundled_years()
+    assert index["seasons"] == years[1:]  # nothing to train on before the first
+    for year in index["seasons"]:
+        races = _strict_load(tmp_path / "custom" / f"{year}.json")["races"]
+        data = predict_custom_race.load_season(year)
+        assert [r["round"] for r in races] == sorted(data["round"].unique())
+        for race in races:
+            rows = data[data["round"] == race["round"]]
+            assert sorted(d["driver"] for d in race["drivers"]) == sorted(rows["driver"])
+            grid = [d["grid"] for d in race["drivers"] if d["grid"] is not None]
+            assert grid == sorted(grid)
+            assert all(d["grid"] is None for d in race["drivers"][len(grid):])
+        assert all(d["points"] == 0 for d in races[0]["drivers"])
+
+
+def test_custom_points_include_sprints(tmp_path):
+    drivers = {d["driver"]: d["points"] for d in export_predictions.custom_payload(2025, {})["races"][-1]["drivers"]}
+    data = predict_custom_race.load_season(2025)
+    before = data[(data["driver"] == "VER") & (data["round"] < data["round"].max())]
+    sprints = before["sprint_finish"].map(predict_extras._sprint_points(2025)).sum()
+    assert sprints > 0 and drivers["VER"] == before["points"].sum() + sprints
+
+
+def test_exported_custom_race_runs_on_its_own(tmp_path):
+    """The copied files are all the browser gets: no other module, no fastf1."""
+    export_predictions.export_custom(tmp_path)
+    code = f"""import sys
+sys.modules["fastf1"] = None
+sys.path.insert(0, {str(tmp_path / "custom" / "app" / "pipelines")!r})
+import f1_common, predict_custom_race as custom
+f1_common.VERBOSITY = 0
+f1_common.set_model_cache(False)
+features = custom.build_features(custom.load_data(2019))
+order = sorted(features.loc[(features["season"] == 2019) & (features["round"] == 1), "driver"])
+bundle = custom.custom_predictions(features, 2019, 1, order)
+assert sorted(bundle["blend"]["driver"]) == order
+print(custom.__file__)"""
+    run = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert str(tmp_path) in run.stdout

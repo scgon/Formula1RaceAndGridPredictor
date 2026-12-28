@@ -177,6 +177,17 @@ jobs:
         with:
           name: site
           path: site
+      # Python for the custom race page: 40 MB that only change with the script
+      # (which verifies them), so they are not part of the artifact.
+      - name: Cache Pyodide
+        if: steps.secrets.outputs.found == 'true'
+        uses: actions/cache@v4
+        with:
+          path: site/pyodide
+          key: pyodide-${{ hashFiles('scripts/fetch_pyodide.py') }}
+      - name: Add Pyodide
+        if: steps.secrets.outputs.found == 'true'
+        run: python3 scripts/fetch_pyodide.py
       - uses: actions/setup-node@v4
         if: steps.secrets.outputs.found == 'true'
         with:

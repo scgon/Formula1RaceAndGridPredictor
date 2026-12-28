@@ -5,3 +5,13 @@
   Content-Security-Policy: default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
+
+# The custom race runs Python compiled to WebAssembly. Only its worker may
+# compile that, so only the worker's file gets a wider policy.
+/custom-worker.js
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+
+# The version is part of the address, so these files never change.
+/pyodide/*
+  Cache-Control: public, max-age=31536000, immutable

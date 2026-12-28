@@ -12,5 +12,8 @@ graphify-out/20??-??-??/
 # scripts/export_predictions.py output (built and deployed, never committed)
 /site/data/
 
+# scripts/fetch_pyodide.py output
+/site/pyodide/
+
 # local state of `wrangler dev` (Cloudflare)
 .wrangler/
