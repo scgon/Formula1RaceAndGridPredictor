@@ -323,21 +323,22 @@ def test_next_sprint_can_be_a_later_weekend():
     assert export_predictions.next_sprint(schedule.iloc[:1]) is None
 
 
-def test_fantasy_export_supports_any_budget(full_season, tmp_path):
+def test_fantasy_export(full_season, tmp_path):
     index = export_predictions.export_fantasy(tmp_path)
     assert (index["latest"], index["next"]) == ("2030-07.json", "2030-08.json")
     payload = _strict_load(tmp_path / "fantasy" / index["latest"])
     assert payload["price_source"] == "bundled"
-    # the exported prices and projections alone reproduce the recommended team
-    lane = payload["recommended_lane"]
-    frames, prices = [], []
-    for assets, key in ((payload["drivers"], "driver"), (payload["constructors"], "team")):
-        frames.append(pd.DataFrame([{key: a[key], "team": a["team"],
-                                     "pred_points": a["predictions"][lane]["points"]} for a in assets]))
-        prices.append({a[key]: a["price"] for a in assets})
-    best = predict_fantasy.optimize_team(*frames, *prices, budget=payload["budget"])["optimal"]
-    recommended = payload["lineups"]["recommended"]
-    assert (best["points"], best["cost"]) == (recommended["points"], recommended["cost"])
+    # every model's teams follow from its own exported prices and projections
+    for lane in payload["lanes"]:
+        frames, prices = [], []
+        for assets, key in ((payload["drivers"], "driver"), (payload["constructors"], "team")):
+            frames.append(pd.DataFrame([{key: a[key], "team": a["team"],
+                                         "pred_points": a["predictions"][lane]["points"]} for a in assets]))
+            prices.append({a[key]: a["price"] for a in assets})
+        best = predict_fantasy.optimize_team(*frames, *prices, budget=payload["budget"])
+        teams = payload["lineups"][lane]
+        assert [(t["points"], t["cost"]) for t in teams] == [
+            (t["points"], t["cost"]) for t in (best["optimal"], *best["alternatives"])]
     upcoming = _strict_load(tmp_path / "fantasy" / index["next"])
     assert (upcoming["mode"], upcoming["lineups"]["dream"]) == ("prequali", None)
 

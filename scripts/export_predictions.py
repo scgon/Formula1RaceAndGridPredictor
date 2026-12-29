@@ -69,7 +69,7 @@ import predict_race
 import webapp_common
 
 #: Bump when a field is renamed, removed or changes meaning.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PROFILE = "fast"
 DECIMALS = 4  # enough to reproduce every displayed number; keeps files small
 
@@ -432,8 +432,8 @@ def lineup(team):
 
 def fantasy_payload(data, year, schedule, *, rnd=None, colors=None, shared=None):
     """The JSON document for one fantasy round; rnd=None means the next one.
-    `drivers` and `constructors` hold every price and projection, so a page
-    can pick a team for any budget without a model."""
+    `lineups` holds the best teams of every model, best first, all for the
+    default budget."""
     colors = colors or {}
     budget = predict_fantasy.DEFAULT_BUDGET
     target, mode, event = resolve(predict_fantasy, data, year, schedule, rnd)
@@ -447,6 +447,15 @@ def fantasy_payload(data, year, schedule, *, rnd=None, colors=None, shared=None)
     fields = {"points": "pred_points"}
     drivers = lane_predictions({lane: pred[lane] for lane in lanes}, "driver", fields)
     teams = lane_predictions({lane: pred[f"c_{lane}"] for lane in lanes}, "team", fields)
+    # the pipeline picks teams for the other two models only
+    prices = pred["prices"]
+    delta = predict_fantasy.optimize_team(
+        pred["delta"], pred["c_delta"], prices["drivers"], prices["constructors"], budget=budget)
+    lineups = {
+        "direct": [pred["team_optimal"], *pred["alternatives"]],
+        "delta": [delta["optimal"], *delta["alternatives"]],
+        "blend": [pred["blend_team"], *pred["blend_alternatives"]],
+    }
     summary = None
     if records:
         frame = pd.DataFrame(records)
@@ -483,11 +492,7 @@ def fantasy_payload(data, year, schedule, *, rnd=None, colors=None, shared=None)
             "predictions": teams[row.team],
         } for row in pred["c_board"].itertuples()],
         "lineups": {
-            "recommended": lineup(pred["team_optimal"]),
-            "blend": lineup(pred["blend_team"]),
-            "alternatives": [lineup(team) for team in pred["alternatives"]],
-            "archetypes": {name: lineup(pred["archetypes"][name])
-                           for name in ("mega_constructors", "mega_drivers", "max_ppm")},
+            **{lane: [lineup(team) for team in lineups[lane]] for lane in lanes},
             "dream": lineup(pred["actual_dream"]),
         },
         "backtest": {"summary": summary, "rounds": records},

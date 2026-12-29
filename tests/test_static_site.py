@@ -1,17 +1,11 @@
 """The static pages (site/) and the JSON export must agree: same schema
-version, a readable name for everything a pipeline can report, and the same
-fantasy teams as the pipeline's optimizer."""
+version and a readable name for everything a pipeline can report."""
 
 import hashlib
 import io
-import json
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
 import pytest
 
 import export_predictions
@@ -109,33 +103,3 @@ def test_not_found_page_works_at_any_depth():
     html = (SITE / "404.html").read_text(encoding="utf-8")
     links = [link for link in re.findall(r'href="([^"]+)"', html) if not link.startswith("data:")]
     assert links == ["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/style.css", "/", *(f"/{name}.html" for name in list(PAGES)[1:])]
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
-def test_browser_optimizer_matches_the_pipeline():
-    rng = np.random.default_rng(7)
-    drivers = pd.DataFrame({"driver": [f"D{i:02d}" for i in range(16)], "team": [f"T{i // 2}" for i in range(16)],
-                            "pred_points": rng.uniform(-12, 40, 16).round(2)})
-    teams = pd.DataFrame({"team": [f"T{i}" for i in range(8)], "pred_points": rng.uniform(-5, 80, 8).round(2)})
-    d_prices = dict(zip(drivers["driver"], rng.uniform(3, 30, 16).round(1).tolist()))
-    c_prices = dict(zip(teams["team"], rng.uniform(3, 35, 8).round(1).tolist()))
-    cheapest = round(sum(sorted(d_prices.values())[:5]) + sum(sorted(c_prices.values())[:2]), 1)
-    budgets = [cheapest, 60, 75.5, 100, 200]
-    assets = [[{"name": name, "price": prices[name], "points": points}
-               for name, points in zip(frame[key], frame["pred_points"])]
-              for frame, key, prices in ((drivers, "driver", d_prices), (teams, "team", c_prices))]
-    code = f"""import {{ bestTeams, cheapestTeam }} from {json.dumps((SITE / "optimizer.js").as_uri())};
-const [drivers, constructors] = {json.dumps(assets)};
-const names = (list) => list.map((a) => a.name).sort();
-console.log(JSON.stringify({{ cheapest: cheapestTeam(drivers, constructors), none: bestTeams(drivers, constructors, 1),
-  teams: {json.dumps(budgets)}.map((budget) => bestTeams(drivers, constructors, budget).map((t) =>
-    [names(t.drivers), names(t.constructors), t.drs.name, t.cost, t.points])) }}));"""
-    run = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, check=True)
-    result = json.loads(run.stdout)
-    assert result["cheapest"] == pytest.approx(cheapest) and result["none"] == []
-    for budget, found in zip(budgets, result["teams"]):
-        # a hair of slack: the pipeline adds prices as floats, the page in cents
-        expected = predict_fantasy.optimize_team(drivers, teams, d_prices, c_prices, budget=budget + 1e-6)
-        assert found == [[sorted(d["name"] for d in t["drivers"]), sorted(c["name"] for c in t["constructors"]),
-                          t["drs"], pytest.approx(t["cost"]), pytest.approx(t["points"])]
-                         for t in (expected["optimal"], *expected["alternatives"])]
