@@ -403,7 +403,7 @@ def blend_record(rec, anchor, direct, anchor_train, direct_train, actual_top3, p
         "blend_podium": len(actual_top3 & set(blend.head(3)["driver"])),
         "blend_pole": 1 if blend_top1 == pole else 0,
         "blend_corr": common.rank_corr(blend_scored["pred_pos"], blend_scored["quali_pos"]),
-        "blend_points": 15 if blend_top1 == pole else 0,
+        "blend_points": common.CALL_POINTS if blend_top1 == pole else 0,
         "blend_top1": blend_top1,
         "blend_train_rounds": int(len(set(anchor_train["round"].unique())
                                       & set(direct_train["round"].unique()))),
@@ -420,7 +420,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
     carry the blended lane's.
 
     Alongside the CLI-reported metrics, each record carries the pole points
-    (+15 for a correctly predicted pole), the predicted/actual pole names
+    (CALL_POINTS for a correctly predicted pole), the predicted/actual pole names
     and the number of rounds each model trained on (used by the web app).
     Prints one live progress line per trained model (streamed into the web
     app's download log).
@@ -462,7 +462,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
                 "anchor_podium": len(actual_top3 & set(anchor.head(3)["driver"])),
                 "anchor_pole": 1 if anchor_top1 == pole else 0,
                 "anchor_corr": common.rank_corr(scored["pred_pos"], scored["quali_pos"]),
-                "anchor_points": 15 if anchor_top1 == pole else 0,
+                "anchor_points": common.CALL_POINTS if anchor_top1 == pole else 0,
                 "anchor_top1": anchor_top1,
                 "anchor_train_rounds": int(anchor_train["round"].nunique()),
             })
@@ -474,7 +474,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
                 "direct_podium": len(actual_top3 & set(direct.head(3)["driver"])),
                 "direct_pole": 1 if direct_top1 == pole else 0,
                 "direct_corr": common.rank_corr(direct_scored["pred_pos"], direct_scored["quali_pos"]),
-                "direct_points": 15 if direct_top1 == pole else 0,
+                "direct_points": common.CALL_POINTS if direct_top1 == pole else 0,
                 "direct_top1": direct_top1,
                 "direct_train_rounds": int(direct_train["round"].nunique()),
             })

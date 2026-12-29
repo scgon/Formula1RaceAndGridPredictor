@@ -190,6 +190,8 @@ def test_backtest_records_carry_blend_fields():
         for field in ("blend_mae", "blend_podium", "blend_pole", "blend_corr",
                       "blend_points", "blend_top1", "blend_train_rounds"):
             assert field in rec
+        for lane in ("anchor", "direct", "blend"):  # 10 points a right pole
+            assert rec[f"{lane}_points"] == 10 * rec[f"{lane}_pole"]
         assert rec["blend_pole"] in (0, 1)
         assert rec["blend_train_rounds"] <= min(rec["anchor_train_rounds"],
                                                 rec["direct_train_rounds"])

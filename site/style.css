@@ -16,6 +16,7 @@
   --baseline: #81868f;
   --alt: #1f6fd6;
   --alt2: #b26a00;
+  --alt3: #008c7a;
   --good: #14713a;
   --best: #8223c4;
   --focus: #1f6fd6;
@@ -33,6 +34,7 @@
     --baseline: #8b909a;
     --alt: #5aa2ff;
     --alt2: #f0a830;
+    --alt3: #2fae9f;
     --good: #4fd08a;
     --best: #cf8bff;
     --focus: #7db4ff;
@@ -50,6 +52,7 @@ header.site, .asphalt {
   --baseline: #9297a1;
   --alt: #5aa2ff;
   --alt2: #f0a830;
+  --alt3: #2fae9f;
   --good: #4fd08a;
   --best: #cf8bff;
   --focus: #7db4ff;
@@ -107,11 +110,13 @@ section h2 { scroll-margin-top: 1.5rem; }
 .switch div label:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
 
 .lead { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 2rem 3.5rem; align-items: start; margin-top: 1rem; }
+/* room for the points beside three drivers */
+.lead.scored { grid-template-columns: minmax(0, 1fr) 22rem; column-gap: 2.5rem; }
 .lead aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2rem; }
 /* room for three team names */
 .lead.wide { grid-template-columns: minmax(0, 1fr) 29rem; }
 @media (max-width: 68rem) { .lead.wide { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 52rem) { .lead { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 52rem) { .lead, .lead.scored { grid-template-columns: minmax(0, 1fr); } }
 .readout { min-height: 3em; margin: .25rem 0; color: var(--muted); }
 
 .pan { overflow-x: auto; }
@@ -136,6 +141,13 @@ svg .chequer { fill: var(--ink); }
 .series.base { stroke: var(--baseline); }
 .dot { fill: var(--series); stroke: var(--ground); stroke-width: 2; }
 .dot.dream { fill: var(--ink); r: 2.5px; stroke: none; }
+.bar { fill: var(--series); }
+.bar.alt { fill: var(--alt); }
+.bar.alt2 { fill: var(--alt2); }
+.bar.alt3 { fill: var(--alt3); }
+.bar.alt4 { fill: var(--best); }
+.bar.faded { opacity: .35; }
+.reading .column:not(.at) { opacity: .35; }
 .call { fill: var(--good); stroke: var(--good); stroke-width: 1.5; }
 .call.miss { fill: none; stroke: var(--baseline); }
 .call.open { fill: var(--rule); stroke: none; }
@@ -152,6 +164,10 @@ svg .chequer { fill: var(--ink); }
 .key .dream::before { height: 0; background: none; border-top: 3px dotted var(--ink); }
 .key .ink::before { background: var(--ink); height: .75rem; }
 .key .faded::before { background: var(--ink); height: .75rem; opacity: .35; }
+.key.blocks span::before { height: .75rem; }
+.key.blocks .faded::before { background: var(--series); }
+.key .alt3::before { background: var(--alt3); }
+.key .alt4::before { background: var(--best); }
 .key.calls span::before { width: .75rem; height: .75rem; border-radius: 50%; background: var(--good); border: 1.5px solid var(--good); }
 .key.calls .miss::before { background: none; border-color: var(--baseline); }
 .key.calls .open::before { background: var(--rule); border-color: var(--rule); }
@@ -185,6 +201,8 @@ th[aria-sort] button { color: var(--ink); text-decoration-style: solid; }
 .stack .faded { opacity: .35; }
 .stack i:not(:last-child) { border-radius: 0; }
 .standings { max-width: 46rem; margin-top: .75rem; }
+.score { max-width: 34rem; margin-top: .75rem; }
+.score i { background: var(--series); }
 .solo { margin-top: 1.5rem; }
 section.near { margin-top: 1.5rem; }
 

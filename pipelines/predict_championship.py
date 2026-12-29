@@ -609,7 +609,8 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
     is unaffected: it always trains on every complete earlier season.
 
     One record per (season, round): the final-points MAE, champion hit,
-    top-3 overlap and rank correlation of the selected models and of the
+    top-3 overlap, podium points (the race page's rule, on the final top
+    three) and rank correlation of the selected models and of the
     run-rate baseline, the top picks and the actual champion, and the
     number of training seasons. models selects what is reported: "both"
     (default), "remaining", "direct" or "blend" (the average of both lanes'
@@ -645,7 +646,8 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
             actual = rows.sort_values(["final", spec["tiebreak"]],
                                       ascending=[False, True])
             actual_top1 = str(actual.iloc[0][entrant])
-            actual_top3 = set(actual.head(3)[entrant])
+            actual_order = list(actual.head(3)[entrant])
+            actual_top3 = set(actual_order)
             rec = {"season": year, "round": rnd, "event": event,
                    "train_seasons": n_train}
             try:
@@ -666,6 +668,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
                 rec[f"{mode}_mae"] = float((pred["pred_final"] - pred["final"]).abs().mean())
                 rec[f"{mode}_champion"] = int(top1 == actual_top1)
                 rec[f"{mode}_podium"] = len(set(pred.head(3)[entrant]) & actual_top3)
+                rec[f"{mode}_points"] = race.podium_points(pred.head(3)[entrant], actual_order)
                 rec[f"{mode}_corr"] = common.rank_corr(pred["pred_pos"], -pred["final"])
                 rec[f"{mode}_top1"] = top1
             if len(frames) == 2:
@@ -674,6 +677,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
                 rec["blend_mae"] = float((blend["pred_final"] - blend["final"]).abs().mean())
                 rec["blend_champion"] = int(top1 == actual_top1)
                 rec["blend_podium"] = len(set(blend.head(3)[entrant]) & actual_top3)
+                rec["blend_points"] = race.podium_points(blend.head(3)[entrant], actual_order)
                 rec["blend_corr"] = common.rank_corr(blend["pred_pos"], -blend["final"])
                 rec["blend_top1"] = top1
             base = baseline_projection(features, year, rnd, championship)
@@ -681,6 +685,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both",
             rec["baseline_mae"] = float((base["pred_final"] - base["final"]).abs().mean())
             rec["baseline_champion"] = int(base_top1 == actual_top1)
             rec["baseline_podium"] = len(set(base.head(3)[entrant]) & actual_top3)
+            rec["baseline_points"] = race.podium_points(base.head(3)[entrant], actual_order)
             rec["baseline_corr"] = common.rank_corr(base["pred_pos"], -base["final"])
             rec["baseline_top1"] = base_top1
             rec["actual_top1"] = actual_top1

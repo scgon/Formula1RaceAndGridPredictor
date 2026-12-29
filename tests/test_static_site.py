@@ -4,6 +4,7 @@ fantasy teams as the pipeline's optimizer."""
 
 import hashlib
 import io
+import itertools
 import json
 import re
 import shutil
@@ -15,6 +16,7 @@ import pandas as pd
 import pytest
 
 import export_predictions
+import f1_common
 import fetch_pyodide
 import predict_championship
 import predict_extras
@@ -24,7 +26,7 @@ import predict_race
 
 SITE = Path(__file__).resolve().parents[1] / "site"
 PAGES = {"index": "race", "qualifying": "qualifying", "championship": "championship",
-         "milestones": "milestones", "fantasy": "fantasy", "custom": "custom"}
+         "milestones": "milestones", "fantasy": "fantasy", "custom": "custom", "points": "points"}
 
 
 def _script(name):
@@ -59,6 +61,26 @@ def test_every_milestone_and_championship_has_a_page():
     assert set(_keys(_script("milestones"), "MILESTONES")) == set(predict_extras.TARGETS)
     kinds = re.search(r"^const KINDS = \{(.*?)\};", _script("championship"), re.M)[1]
     assert set(re.findall(r"(\w+):", kinds)) == set(predict_championship.CHAMPIONSHIPS)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_podium_points_match_the_pipeline():
+    actual = ["VER", "PIA", "ANT"]
+    cases = [list(p) for p in itertools.permutations([*actual, "NOR", "RUS"], 3)]
+    # a real import: common.js touches the page only inside its functions
+    code = f"""import {{ podiumBars, podiumPoints, POINTS }} from {json.dumps((SITE / "common.js").as_uri())};
+const cases = {json.dumps(cases)}, actual = {json.dumps(actual)};
+const [[exact, misplaced]] = podiumBars("m", null);
+console.log(JSON.stringify({{ POINTS, scores: cases.map((c) => podiumPoints(c, actual)), split: cases.map((c) => {{
+  const r = {{ m_points: podiumPoints(c, actual), m_podium: c.filter((d) => actual.includes(d)).length }};
+  return [exact.get(r), misplaced.get(r)]; }}) }}));"""
+    run = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, check=True)
+    result = json.loads(run.stdout)
+    assert result["POINTS"] == {"exact": 15, "misplaced": 5, "call": f1_common.CALL_POINTS} and f1_common.CALL_POINTS == 10
+    assert result["scores"] == [predict_race.podium_points(c, actual) for c in cases]
+    for case, split in zip(cases, result["split"]):
+        right = sum(a == b for a, b in zip(case, actual))
+        assert split == [15 * right, 5 * (len(set(case) & set(actual)) - right)]
 
 
 @pytest.mark.parametrize("page", PAGES)

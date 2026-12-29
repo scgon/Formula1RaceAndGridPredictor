@@ -310,16 +310,18 @@ export function projectionChart({ drivers, lane, value, describe, label, readout
   });
 }
 
-/** Each model's first three against the actual ones (null while unknown). */
-export function topThree({ title, heads, picks, actual, tag, note }) {
+/** Each model's first three against the actual ones (null while unknown).
+    `score` gives the points of a model's three. */
+export function topThree({ title, heads, picks, actual, tag, note, score }) {
   return h("div", null, h("h2", null, title),
-    table([th("Model"), heads.map((name) => th(name))].flat(), [
+    table([th("Model"), heads.map((name) => th(name)), actual ? th("Points", true) : []].flat(), [
       picks.map(({ name, chosen, codes }) => h("tr", { class: chosen && "chosen" },
         h("th", { scope: "row" }, name),
         codes.map((code, i) => td([tag(code),
           actual?.[i] === code && h("span", { class: "right", title: "Right place" }, " ✓"),
-          actual?.includes(code) && actual[i] !== code && h("span", { title: note.title }, " ~")])))),
-      actual && h("tr", null, h("th", { scope: "row" }, "Result"), actual.map((code) => td(tag(code)))),
+          actual?.includes(code) && actual[i] !== code && h("span", { title: note.title }, " ~")])),
+        actual && td(score(codes, actual), true))),
+      actual && h("tr", null, h("th", { scope: "row" }, "Result"), actual.map((code) => td(tag(code))), td("")),
     ].filter(Boolean).flat()),
     actual && h("p", { class: "quiet" }, note.key));
 }
@@ -431,6 +433,104 @@ export function callChart({ rows, label, readout }) {
       return svg;
     }));
 }
+
+// --- points --------------------------------------------------------------------
+
+/** What a right prediction earns: a podium driver in the right place, one in
+    the wrong place, and a right pole, sprint winner, fastest lap or first
+    retirement. The first two repeat podium_points in predict_race.py. */
+export const POINTS = { exact: 15, misplaced: 5, call: 10 };
+export const MOST_PODIUM = 3 * POINTS.exact;
+export const podiumPoints = (picks, actual) => picks.reduce((sum, code, i) =>
+  sum + (actual[i] === code ? POINTS.exact : actual.includes(code) ? POINTS.misplaced : 0), 0);
+export const total = (rounds, get) => rounds.reduce((sum, r) => sum + get(r), 0);
+
+/** The colour class of the nth compared model. */
+export const SHADES = ["", "alt", "alt2"];
+
+/** The columns of a podium points chart, from the backtest's `*_points` and
+    `*_podium` (drivers right, whatever their place): the chosen model's split
+    by rule, or one column per compared model. */
+export function podiumBars(lane, compare) {
+  if (compare) return compare.map(({ key, name }, i) => [{ name, cls: SHADES[i], get: (r) => r[`${key}_points`] }]);
+  const { exact, misplaced } = POINTS;
+  const right = (r) => (r[`${lane}_points`] - misplaced * r[`${lane}_podium`]) / (exact - misplaced);
+  return [[{ name: "Right place", cls: "", get: (r) => exact * right(r) },
+    { name: "Wrong place", cls: "faded", get: (r) => misplaced * (r[`${lane}_podium`] - right(r)) }]];
+}
+
+/** Points per round as columns. `bars` holds the columns drawn side by side,
+    each a list of the {name, cls, get} parts stacked in it; `most` is the
+    highest score there is, so the height shows how close a round came. */
+export function pointsChart({ rounds, bars, most, label, describe, readout, tick = (r) => r.round, axis = "Round" }) {
+  const idle = readout.textContent;
+  const parts = bars.flat();
+  return h("div", null,
+    parts.length > 1 && h("p", { class: "key blocks" }, parts.map(({ name, cls }) => h("span", { class: cls }, name))),
+    readout,
+    responsive((width) => {
+      const step = [5, 10, 15].find((n) => most % n === 0 && most / n <= 5) ?? 20;
+      const max = Math.ceil(most / step) * step;
+      const [left, right, top, bottom] = [32, width - 4, 10, 200];
+      const slot = (right - left) / rounds.length;
+      const y = (v) => bottom - (v / max) * (bottom - top);
+      const thick = Math.min(28, (0.76 * slot) / bars.length);
+      const middle = (i) => left + (i + 0.5) * slot;
+      const svg = s("svg", { viewBox: `0 0 ${width} 240`, height: 240, role: "img", "aria-label": label });
+      for (let v = 0; v <= max; v += step)
+        svg.append(s("line", { x1: left, x2: right, y1: y(v), y2: y(v), class: "hair" }),
+          s("text", { x: left - 8, y: y(v) + 4, "text-anchor": "end", class: "minor" }, v));
+      const every = Math.ceil((axis === "Round" ? 26 : 40) / slot);
+      const groups = rounds.map((r, i) => {
+        if (i % every === 0) svg.append(s("text", { x: middle(i), y: bottom + 20, "text-anchor": "middle", class: "minor" }, tick(r)));
+        const group = s("g", { class: "column" });
+        bars.forEach((stack, j) => {
+          const x = middle(i) + (j - bars.length / 2) * thick;
+          let sum = 0;
+          for (const { cls, get } of stack) {
+            const value = get(r);
+            if (value <= 0) continue;
+            // a gap above whatever is below it
+            group.append(s("rect", { x: x + 1, width: Math.max(1, thick - 2), y: y(sum + value),
+              height: Math.max(1, y(sum) - y(sum + value) - (sum ? 2 : 0)), rx: 1.5, class: `bar ${cls}` }));
+            sum += value;
+          }
+        });
+        svg.append(group);
+        return group;
+      });
+      svg.append(s("text", { x: left + rounds.length * slot, y: bottom + 38, "text-anchor": "end", class: "minor" }, axis));
+      const clear = () => {
+        svg.classList.remove("reading");
+        svg.querySelector(".at")?.classList.remove("at");
+      };
+      const read = (event) => {
+        const px = event.clientX - svg.getBoundingClientRect().left;
+        const i = Math.min(rounds.length - 1, Math.max(0, Math.floor((px - left) / slot)));
+        clear();
+        svg.classList.add("reading");
+        groups[i].classList.add("at");
+        readout.textContent = describe(rounds[i]);
+      };
+      svg.append(s("rect", { x: 0, y: 0, width, height: 240, fill: "transparent", onpointermove: read, onpointerdown: read,
+        onpointerleave: (e) => { if (e.pointerType === "mouse") { clear(); readout.textContent = idle; } } }));
+      return svg;
+    }, bars.length > 1 && rounds.length > 10 ? 500 : 0));
+}
+
+/** The points of one kind of call added up over the season. Series are
+    {name, cls, hit}, where `hit` tells whether a round's call was right. */
+export function callPointsChart({ rounds, series, label, readout }) {
+  const sums = series.map(() => 0);
+  const running = rounds.map((r) => ({ round: r.round, event: r.event,
+    sums: series.map(({ hit }, i) => (sums[i] += hit(r) ? POINTS.call : 0)) }));
+  const lines = series.map(({ name, cls }, i) => ({ name, cls, get: (r) => r.sums[i] }));
+  return h("div", null, series.length > 1 && lineKey(lines), readout,
+    lineChart({ rounds: running, series: lines, label, readout,
+      describe: (r) => `After round ${r.round}, ${r.event}: ${series.map(({ name }, i) => `${name.toLowerCase()} ${r.sums[i]}`).join(", ")}.` }));
+}
+
+export const rulesLink = () => h("a", { href: "points.html" }, "All the points rules");
 
 // --- what the models look at -----------------------------------------------------
 

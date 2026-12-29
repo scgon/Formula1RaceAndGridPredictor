@@ -1,7 +1,8 @@
 // The race page: the predicted finishing order against the grid and the result.
 import { asphalt, byPosition, compared, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
-  openerNotice, openIndex, orderChart, percent, place, plural, projectionChart, scoreTable, show, sortableTable, start,
-  table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
+  MOST_PODIUM, openerNotice, openIndex, orderChart, percent, place, plural, podiumBars, podiumPoints, POINTS, pointsChart,
+  projectionChart, rulesLink, scoreTable, SHADES, show, sortableTable, start, table, td, th, tooEarly, topThree, total, trainedOn,
+  withPrevious } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the finishes projected by the other two models." },
@@ -43,7 +44,7 @@ function chart(race, lane, compare, readout) {
 
 const podiumPicks = (race, lane) => topThree({
   title: "Podium picks", heads: ["1st", "2nd", "3rd"], actual: race.actual_podium,
-  tag: (code) => driverTag(race, code),
+  tag: (code) => driverTag(race, code), score: podiumPoints,
   picks: race.lanes.map((m) => ({ name: MODELS[m].name, chosen: m === lane && race.lanes.length > 1,
     codes: byPosition(race.drivers, m).slice(0, 3).map((d) => d.driver) })),
   note: { title: "On the podium, wrong place", key: "✓ right place, ~ on the podium in another place" },
@@ -76,7 +77,7 @@ function record(race, lane, compare) {
   const early = rounds.filter((r) => Math.min(r.gain_train_rounds, r.direct_train_rounds) < 2);
   const name = MODELS[lane].name;
   const shown = compare ?? [{ key: lane, name }];
-  const series = [...shown.map((m, i) => ({ name: `${m.name} model`, get: (r) => r[`${m.key}_mae`], cls: ["", "alt", "alt2"][i] })),
+  const series = [...shown.map((m, i) => ({ name: `${m.name} model`, get: (r) => r[`${m.key}_mae`], cls: SHADES[i] })),
     { name: "Grid order", get: (r) => r.grid_mae, cls: "base" }];
   const readout = h("p", { class: "readout" }, "Point at or tap a race to read its numbers.");
   return build(section, null, [
@@ -90,7 +91,7 @@ function record(race, lane, compare) {
       ["Order match", (m) => m.rank_correlation ?? null, (v) => v.toFixed(2), Math.max],
     ]),
     h("p", { class: "quiet", style: { marginTop: ".5rem" } },
-      "Podium points: 15 for each driver in the right podium place, 5 for the right driver in the wrong place. "
+      "Podium points are explained below. "
       + "Order match: 1 means the whole order was right, 0 means no better than chance."),
     early.length > 0 && h("p", { class: "quiet" },
       `Round ${early.map((r) => r.round).join(", ")} had only one race to learn from, so the models could do no more than repeat the grid.`),
@@ -107,6 +108,23 @@ function record(race, lane, compare) {
         td([driverTag(race, r[`${lane}_top1`]), r[`${lane}_top1`] === r.actual_top1 && h("span", { class: "right" }, " ✓")]),
         td(driverTag(race, r.actual_top1)),
         td(`${r[`${lane}_podium`]} of 3`, true), td(r[`${lane}_points`], true)))))]);
+}
+
+/** The podium points of every race the track record covers. */
+function podiumSection(race, lane, compare) {
+  const { rounds } = race.backtest;
+  if (!rounds.length) return null;
+  const name = MODELS[lane].name;
+  const shown = compare ?? [{ key: lane, name }];
+  const scored = total(rounds, (r) => r[`${lane}_points`]);
+  return h("section", null, h("h2", null, "Podium points"),
+    h("p", null, `A driver predicted in the right podium place earns ${POINTS.exact} points, one on the podium in another place ${POINTS.misplaced}. `
+      + `The ${name.toLowerCase()} model scored ${scored} of a possible ${MOST_PODIUM * rounds.length} over ${plural(rounds.length, "race")}, `
+      + `${(scored / rounds.length).toFixed(1)} a race. `, rulesLink(), "."),
+    pointsChart({ rounds, bars: podiumBars(lane, compare), most: MOST_PODIUM,
+      readout: h("p", { class: "readout" }, "Point at or tap a race to read its points."),
+      label: `Podium points by race: ${compare ? "every" : name} model, out of ${MOST_PODIUM}. The race by race table above has the same numbers.`,
+      describe: (r) => `Round ${r.round}, ${r.event}: ${shown.map((m) => `${m.name.toLowerCase()} model ${r[`${m.key}_points`]} points, ${r[`${m.key}_podium`]} of 3 podium drivers right`).join("; ")}.` }));
 }
 
 start(async () => {
@@ -128,11 +146,12 @@ start(async () => {
       openerNotice(race),
       modelSwitch(MODELS, race.lanes, state),
       files.seasonSwitch(file, race),
-      h("div", { class: "lead" }, h("div", null, readout, chart(race, lane, compared(MODELS, race.lanes, state), readout)),
+      h("div", { class: "lead scored" }, h("div", null, readout, chart(race, lane, compared(MODELS, race.lanes, state), readout)),
         h("aside", null, podiumPicks(race, lane)))),
       h("section", null, h("h2", null, race.mode === "post" ? "Predictions against the result" : "Full prediction"),
         raceTable(race, lane)),
       record(race, lane, compared(MODELS, race.lanes, state)),
+      podiumSection(race, lane, compared(MODELS, race.lanes, state)),
       importance(Object.fromEntries(Object.entries(race.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
         "How many places worse the predictions get when one piece of information is scrambled. "
         + "The blended model uses both lists."),

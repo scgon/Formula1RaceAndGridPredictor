@@ -15,6 +15,7 @@ _bootstrap.fresh_modules()
 import pandas as pd
 import streamlit as st
 
+import f1_common as common
 import predict_grid
 import webapp_common as wc
 
@@ -297,8 +298,8 @@ else:
 
     # --- pole points table ---------------------------------------------------
     st.subheader("Pole points")
-    st.caption("+15 for a correctly predicted pole position, 0 otherwise. "
-               "Maximum 15 points per round.")
+    st.caption(f"+{common.CALL_POINTS} for a correctly predicted pole position, 0 otherwise. "
+               f"Maximum {common.CALL_POINTS} points per round.")
 
     pts_cols = ["round", "event", "anchor_points", "direct_points"]
     pts_names = ["Round", "Event", "Anchor model", "Direct model"]

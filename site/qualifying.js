@@ -1,7 +1,7 @@
 // The qualifying page: the predicted order against the last qualifying and the result.
-import { asphalt, byPosition, compared, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
-  openerNotice, openIndex, orderChart, percent, place, plural, scoreTable, show, sortableTable, start,
-  table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
+import { asphalt, byPosition, callPointsChart, compared, driverTag, footer, h, build, importance, lineChart, lineKey, modelState,
+  modelSwitch, openerNotice, openIndex, orderChart, percent, place, plural, POINTS, rulesLink, scoreTable, SHADES, show,
+  sortableTable, start, table, td, th, tooEarly, topThree, total, trainedOn, withPrevious } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the positions projected by the other two models." },
@@ -14,6 +14,8 @@ const EXPLAIN = {
   post: "This qualifying has been run. The models learned only from the rounds before it, so this is a fair test.",
   pre: "Qualifying hasn't happened yet. The models use season form and any practice data available.",
 };
+
+const polePoints = (right) => (right ? POINTS.call : 0);
 
 function describe(d, lane) {
   const p = d.predictions[lane];
@@ -38,9 +40,10 @@ function polePicks(data, lane) {
     title: "Front of the grid", heads: ["Pole", "2nd", "3rd"],
     actual: result && result.every(Boolean) ? result : null,
     tag: (code) => driverTag(data, code),
+    score: (codes, [pole]) => polePoints(codes[0] === pole),
     picks: data.lanes.map((m) => ({ name: MODELS[m].name, chosen: m === lane,
       codes: byPosition(data.drivers, m).slice(0, 3).map((d) => d.driver) })),
-    note: { title: "In the top three, wrong place", key: "✓ right place, ~ in the top three in another place" },
+    note: { title: "In the top three, wrong place", key: "✓ right place, ~ in the top three in another place. Only the pole earns points." },
   });
 }
 
@@ -69,22 +72,24 @@ function record(data, lane, compare) {
   }
   const name = MODELS[lane].name;
   const shown = compare ?? [{ key: lane, name }];
-  const series = [...shown.map((m, i) => ({ name: `${m.name} model`, get: (r) => r[`${m.key}_mae`], cls: ["", "alt", "alt2"][i] })),
+  const series = [...shown.map((m, i) => ({ name: `${m.name} model`, get: (r) => r[`${m.key}_mae`], cls: SHADES[i] })),
     { name: "Last qualifying", get: (r) => r.persistence_mae, cls: "base" }];
   const readout = h("p", { class: "readout" }, "Point at or tap a round to read its numbers.");
+  const poles = Object.fromEntries(data.lanes.map((m) => [m, total(rounds, (r) => polePoints(r[`${m}_pole`]))]));
+  const scores = Object.fromEntries(Object.entries(summary).map(([m, values]) => [m, { ...values, points: poles[m] ?? null }]));
   const early = rounds.filter((r) => Math.min(r.anchor_train_rounds, r.direct_train_rounds) < 2);
   return build(section, null, [
     h("p", null, `Scored over ${plural(rounds.length, "qualifying session")}, each predicted using only the rounds before it${withPrevious(data) ? `, those of ${data.season - 1} included` : ""}. `
       + "Repeating the last qualifying order is the bar to beat."),
-    scoreTable(summary, MODELS, lane, [
+    scoreTable(scores, MODELS, lane, [
       ["Average miss", (m) => m.mae, (v) => `${v.toFixed(2)} places`, Math.min],
       ["Pole right", (m) => m.pole_hit_rate ?? null, percent, Math.max],
       ["Top three drivers right", (m) => m.podium_hit_rate ?? null, percent, Math.max],
-      ["Pole points", (m) => m.pole_points ?? null, String, Math.max],
+      ["Pole points", (m) => m.points, String, Math.max],
       ["Order match", (m) => m.rank_correlation ?? null, (v) => v.toFixed(2), Math.max],
     ]),
     h("p", { class: "quiet", style: { marginTop: ".5rem" } },
-      "Pole points: 15 for each pole called right. "
+      "Pole points are explained below. "
       + "Order match: 1 means the whole order was right, 0 means no better than chance."),
     early.length > 0 && h("p", { class: "quiet" },
       `Round ${early.map((r) => r.round).join(", ")} had too little to learn from, so the models could do little more than repeat the last qualifying.`),
@@ -95,12 +100,29 @@ function record(data, lane, compare) {
       describe: (r) => `Round ${r.round}, ${r.event}: ${shown.map((m) => `${m.name.toLowerCase()} model off by ${r[`${m.key}_mae`].toFixed(2)}`).join(", ")}, last qualifying by ${r.persistence_mae.toFixed(2)}.` }),
     h("details", null, h("summary", null, `${name} model, round by round`),
       table([th("Round", true), th("Race"), th("Average miss", true), th("Last qualifying miss", true),
-        th("Predicted pole"), th("Actual pole"), th("Top three drivers right", true)],
+        th("Predicted pole"), th("Actual pole"), th("Pole points", true), th("Top three drivers right", true)],
       rounds.map((r) => h("tr", null, td(r.round, true), td(r.event),
         td(r[`${lane}_mae`].toFixed(2), true), td(r.persistence_mae.toFixed(2), true),
         td([driverTag(data, r[`${lane}_top1`]), r[`${lane}_top1`] === r.actual_top1 && h("span", { class: "right" }, " ✓")]),
-        td(driverTag(data, r.actual_top1)),
+        td(driverTag(data, r.actual_top1)), td(polePoints(r[`${lane}_pole`]), true),
         td(`${r[`${lane}_podium`]} of 3`, true)))))]);
+}
+
+/** The pole points of every qualifying the track record covers, added up. */
+function poleSection(data, lane, compare) {
+  const { rounds } = data.backtest;
+  if (!rounds.length) return null;
+  const name = MODELS[lane].name;
+  const shown = compare ?? [{ key: lane, name }];
+  const scored = total(rounds, (r) => polePoints(r[`${lane}_pole`]));
+  return h("section", null, h("h2", null, "Pole points"),
+    h("p", null, `Predicting the driver on pole earns ${POINTS.call} points. `
+      + `The ${name.toLowerCase()} model scored ${scored} of a possible ${POINTS.call * rounds.length} over ${plural(rounds.length, "qualifying session")}. `,
+    rulesLink(), "."),
+    h("h3", { style: { marginTop: "1.5rem" } }, "Pole points added up over the season"),
+    callPointsChart({ rounds, readout: h("p", { class: "readout" }, "Point at or tap a round to read the totals."),
+      series: shown.map((m, i) => ({ name: `${m.name} model`, cls: SHADES[i], hit: (r) => r[`${m.key}_pole`] === 1 })),
+      label: `Running pole points: ${compare ? "every" : name} model. The round by round table above has the points of each round.` }));
 }
 
 start(async () => {
@@ -120,11 +142,12 @@ start(async () => {
       openerNotice(data),
       modelSwitch(MODELS, data.lanes, state),
       files.seasonSwitch(file, data),
-      h("div", { class: "lead" }, h("div", null, readout, chart(data, lane, compared(MODELS, data.lanes, state), readout)),
+      h("div", { class: "lead scored" }, h("div", null, readout, chart(data, lane, compared(MODELS, data.lanes, state), readout)),
         h("aside", null, polePicks(data, lane)))),
       h("section", null, h("h2", null, data.mode === "post" ? "Predictions against the result" : "Full prediction"),
         qualiTable(data, lane)),
       record(data, lane, compared(MODELS, data.lanes, state)),
+      poleSection(data, lane, compared(MODELS, data.lanes, state)),
       importance(Object.fromEntries(Object.entries(data.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
         "How many places worse the predictions get when one piece of information is scrambled. "
         + "The blended model uses both lists."),
