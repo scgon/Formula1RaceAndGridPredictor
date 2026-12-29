@@ -456,7 +456,8 @@ def blend_record(rec, gain, direct, gain_train, direct_train, actual_top3,
     return rec
 
 
-def backtest_records(features, min_train_rounds, profile="fast", models="both", previous=None):
+def backtest_records(features, min_train_rounds, profile="fast", models="both", previous=None,
+                     opener=None):
     """Rolling backtest of the selected models; one metrics dict per predicted
     round. models picks what trains: "both" (default), "gain", "direct" or
     "blend" (the average of both lanes' projections, which trains both
@@ -468,12 +469,19 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
     points, the predicted/actual winner names and the number of rounds each
     model trained on (used by the web app). Prints one live progress line
     per trained model (streamed into the web app's download log).
+
+    `previous` (the previous season's features) trains every round. A round
+    with fewer than `min_train_rounds` earlier rounds this season is skipped,
+    unless `opener` holds the previous season's features: then it trains on
+    that season too. Each record says whether its training set included the
+    previous season (`with_previous`).
     """
     rounds = sorted(features["round"].unique())
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     records = []
     for r in rounds:
-        if sum(1 for x in rounds if x < r) < min_train_rounds:
+        train_previous = common.backtest_previous(rounds, r, min_train_rounds, previous, opener)
+        if train_previous is False:
             continue
         # a pre-quali target round has no grid and no results: the gain
         # model has nothing to anchor to and there is nothing to score
@@ -483,10 +491,10 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
         try:
             if models in ("both", "gain", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training gain model{tune_note}...")
-                gain_model, gain_train, gain_used, _ = train_model(features, r, "gain", profile, previous)
+                gain_model, gain_train, gain_used, _ = train_model(features, r, "gain", profile, train_previous)
             if models in ("both", "direct", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training direct model{tune_note}...")
-                direct_model, direct_train, direct_used, _ = train_model(features, r, "direct", profile, previous)
+                direct_model, direct_train, direct_used, _ = train_model(features, r, "direct", profile, train_previous)
         except ValueError:
             continue
         gain = direct = None
@@ -503,7 +511,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
         actual_rows = features.loc[(features["round"] == r) & (features["finish"] <= 3)]
         actual_top3_order = list(actual_rows.sort_values("finish")["driver"])
         actual_top3 = set(actual_rows["driver"])
-        rec = {"round": r, "event": event}
+        rec = {"round": r, "event": event, "with_previous": train_previous is not None}
         if gain is not None and models != "blend":
             gain_top3 = list(gain.head(3)["driver"])
             rec.update({

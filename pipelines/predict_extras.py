@@ -919,6 +919,14 @@ def champion_history(year):
     return pool
 
 
+def previous_season(year):
+    """The features of the season before `year` from its bundled milestone
+    CSV, None when it is not bundled (they only start in 2025). Never
+    downloads anything."""
+    data = common.previous_season_data("extras_season_{year}.csv", year)
+    return None if data is None else build_features(data)
+
+
 def _train_rounds_count(train):
     """Rounds a trained model saw: the champion pool concatenates seasons
     whose round numbers repeat, so count unique (season, round) pairs
@@ -988,7 +996,7 @@ def actual_drivers(features, round_number, name):
     return set(rows["driver"])
 
 
-def train_model(features, target_round, name, profile="fast", history=None):
+def train_model(features, target_round, name, profile="fast", history=None, previous=None):
     """Fit one milestone classifier on its training set.
 
     Every milestone but the champion trains on all rounds before
@@ -997,6 +1005,9 @@ def train_model(features, target_round, name, profile="fast", history=None):
     driver won this season's title" — is a season-level outcome, so it
     trains on `history` (the complete earlier seasons of champion_history)
     instead; the target season's own rounds never enter its training set.
+    The other milestones also train on the previous season's rounds when its
+    features are given in `previous` (see previous_season); the backtest
+    does that only for the season's first rounds.
 
     Returns (model, train frame, used feature list, tuned hyperparameters);
     raises ValueError when there is no training data or no positive
@@ -1013,10 +1024,11 @@ def train_model(features, target_round, name, profile="fast", history=None):
                              "earlier seasons are bundled)")
         train = history[history[list(spec["train_columns"])].notna().all(axis=1)]
     else:
-        mask = features["round"] < target_round
+        pool = common.training_rounds(features, target_round, previous)
+        mask = pd.Series(True, index=pool.index)
         for col in spec["train_columns"]:
-            mask &= features[col].notna()
-        train = features[mask]
+            mask &= pool[col].notna()
+        train = pool[mask]
     if train.empty:
         raise ValueError(f"no training data before round {target_round}")
     target = train[spec["column"]].to_numpy(dtype=int)
@@ -1035,12 +1047,15 @@ def train_model(features, target_round, name, profile="fast", history=None):
                       + train["round"].astype(int)).to_numpy()
         weights = common.recency_sample_weights(
             round_keys, common.RECENCY_HALF_LIFE_POOL_ROUNDS)
+        options = {"sample_weight": weights}
     else:
-        weights = common.recency_sample_weights(train["round"].to_numpy())
+        # a pool with the previous season (negative round numbers) decays
+        # more slowly and bounds the tuner, as in the race pipeline
+        options = common.round_fit_options(train["round"].to_numpy())
     model, tuned = common.train_or_load(
         f"extras:{name}", X, target, train["round"].to_numpy(),
         profile=profile, categorical_features=categorical, classifier=True,
-        sample_weight=weights)
+        **options)
     return model, train, used, tuned
 
 
@@ -1061,7 +1076,7 @@ def predict_round(model, features, target_round, name, use_features=None):
 
 
 def backtest_records(features, min_train_rounds, profile="fast", milestone="pole",
-                     history=None):
+                     history=None, opener=None):
     """Rolling backtest of ONE milestone model (selected with the
     `milestone` key of TARGETS / the CLI --milestone flag / the web-app
     Milestone selectbox); one metrics dict per predicted round. The champion
@@ -1081,13 +1096,21 @@ def backtest_records(features, min_train_rounds, profile="fast", milestone="pole
     the last row with NaN hits — its outcome is not known yet, exactly
     like the race-milestone rows of a pre-mode round. Prints one live
     progress line per trained model (streamed into the web app's log).
+
+    A round with fewer than `min_train_rounds` earlier rounds is skipped,
+    unless `opener` holds the previous season's features (previous_season):
+    then it trains on that season too, and its record says so
+    (`with_previous`). The champion model ignores `opener`.
     """
     spec = TARGETS[milestone]
+    if spec.get("season_history"):
+        opener = None
     rounds = sorted(features["round"].unique())
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     records = []
     for r in rounds:
-        if sum(1 for x in rounds if x < r) < min_train_rounds:
+        train_previous = common.backtest_previous(rounds, r, min_train_rounds, None, opener)
+        if train_previous is False:
             continue
         # a completed round with no eligible candidates (a non-sprint
         # weekend for the sprint milestones) has nothing to predict or
@@ -1098,11 +1121,12 @@ def backtest_records(features, min_train_rounds, profile="fast", milestone="pole
                 and round_rows["finish"].notna().any()):
             continue
         event = str(features.loc[features["round"] == r, "event"].iloc[0])
-        rec = {"round": r, "event": event,
+        rec = {"round": r, "event": event, "with_previous": train_previous is not None,
                "dnf_any": int(((features["round"] == r) & (features["dnf"] == 1)).any())}
         common.vprint(1, f"backtest round {r:>2}  {event}: training {spec['label'].lower()} model{tune_note}...")
         try:
-            model, train, used, _ = train_model(features, r, milestone, profile, history)
+            model, train, used, _ = train_model(features, r, milestone, profile, history,
+                                               train_previous)
         except ValueError:
             rec.update({"hit": np.nan, "top3": np.nan, "base": np.nan,
                         "top1": None, "actual": None, "baseline": None,

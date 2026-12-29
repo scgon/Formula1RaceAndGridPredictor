@@ -81,6 +81,17 @@ def test_fantasy_page_renders():
     assert at.title[0].value.startswith("F1 Fantasy")
 
 
+def _assert_backtest_from_round_one(at, kind):
+    """On Auto, the backtest's first rounds learn from the previous season
+    when it is bundled, so the backtest starts at round 1."""
+    result = at.session_state[f"{kind}_result"]
+    if result["year"] - 1 not in wc.bundled_years(kind) or result["target"] <= 5:
+        return
+    assert result["records"][0]["round"] == (2 if kind == "extras" and
+                                             result["milestone"].startswith("sprint_") else 1)
+    assert result["records"][0]["with_previous"]
+
+
 @pytest.mark.slow
 def test_race_page_full_run_on_a_completed_round():
     at = AppTest.from_file(str(PAGES / "page_race.py"), default_timeout=900)
@@ -93,6 +104,7 @@ def test_race_page_full_run_on_a_completed_round():
     assert not at.exception and not at.error
     assert any("Review" in s.value for s in at.subheader)
     assert at.dataframe  # the prediction table rendered
+    _assert_backtest_from_round_one(at, "race")
 
 
 @pytest.mark.slow
@@ -107,6 +119,7 @@ def test_quali_page_full_run_on_a_completed_round():
     assert not at.exception and not at.error
     assert any("Review" in s.value for s in at.subheader)
     assert at.dataframe  # the prediction table rendered
+    _assert_backtest_from_round_one(at, "grid")
 
 
 @pytest.mark.slow
@@ -245,6 +258,7 @@ def test_extras_page_full_run_on_a_completed_round():
     assert not at.exception and not at.error
     assert any("Review" in s.value for s in at.subheader)
     assert at.dataframe  # the probability table rendered
+    _assert_backtest_from_round_one(at, "extras")
 
 
 @pytest.mark.slow

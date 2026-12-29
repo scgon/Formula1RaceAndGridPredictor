@@ -45,6 +45,7 @@ with st.sidebar:
     train_seasons = wc.train_seasons_input(KIND)
     min_train = wc.first_backtest_control(
         KIND, completed, from_round_one=train_seasons == "both")
+    from_start = wc.first_backtest_auto(KIND)
     profile = wc.model_profile_input(KIND)
     run_pressed = st.button("Run prediction", type="primary", key=f"{KIND}_run",
                             help="Execute the pipeline with the current settings — "
@@ -61,7 +62,8 @@ if reload_pressed:
 
 if run_pressed:
     result = wc.run_pipeline(KIND, year, st.session_state[VERSION_KEY],
-                             force_refresh, selection, min_train, profile, train_seasons)
+                             force_refresh, selection, min_train, profile, train_seasons,
+                             from_start)
     if "error" in result:
         st.session_state[ERROR_KEY] = result["error"]
     else:
@@ -82,7 +84,7 @@ if result is None:
     st.stop()
 
 if result["settings"] != (year, st.session_state[VERSION_KEY], force_refresh,
-                         selection, min_train, profile, train_seasons):
+                         selection, min_train, profile, train_seasons, from_start):
     st.warning("Settings changed since the last run — press **Run prediction** to update the results.")
 
 # --- unpack the run --------------------------------------------------------
@@ -234,6 +236,9 @@ st.caption(lane_caption)
 st.divider()
 st.subheader("Rolling backtest")
 st.caption("Each round predicted using only the rounds before it — the fair comparison of all three approaches.")
+early_note = wc.early_rounds_note(records, used_year, result["both_seasons"])
+if early_note:
+    st.caption(early_note)
 
 if not records:
     st.info("Not enough completed rounds for a backtest yet.")

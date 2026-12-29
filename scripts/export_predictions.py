@@ -179,14 +179,17 @@ def backtest_summary(records):
     return summary
 
 
-def race_payload(data, year, schedule, *, rnd=None, colors=None, shared=None, previous=None):
+def race_payload(data, year, schedule, *, rnd=None, colors=None, shared=None, previous=None,
+                 opener=None):
     """The JSON document for one race; rnd=None means the next race. `previous`
-    holds the features of the season before, to train on them too."""
+    holds the features of the season before, to train on them too; `opener`
+    the same features, for the backtest's first rounds only (see
+    predict_race.backtest_records)."""
     target, mode, event = resolve(predict_race, data, year, schedule, rnd)
     data, resolved_mode = predict_race.add_upcoming_round(data, year, target, mode, event)
     features = predict_race.build_features(data)
     records = season_backtest(shared, mode, lambda: predict_race.backtest_records(
-        features, predict_race.MIN_TRAIN_ROUNDS, PROFILE, previous=previous))
+        features, predict_race.MIN_TRAIN_ROUNDS, PROFILE, previous=previous, opener=opener))
     pred = predict_race.final_predictions(
         features, target, PROFILE, models="direct" if resolved_mode == "prequali" else "both",
         previous=previous)
@@ -232,15 +235,16 @@ def grid_summary(records):
     return summary
 
 
-def grid_payload(data, year, schedule, *, rnd=None, colors=None, shared=None, previous=None):
+def grid_payload(data, year, schedule, *, rnd=None, colors=None, shared=None, previous=None,
+                 opener=None):
     """The JSON document for one qualifying; rnd=None means the next one.
-    `previous` as for a race."""
+    `previous` and `opener` as for a race."""
     colors = colors or {}
     target, mode, event = resolve(predict_grid, data, year, schedule, rnd)
     data = predict_grid.add_upcoming_round(data, year, target, mode, event)
     features = predict_grid.build_features(data)
     records = season_backtest(shared, mode, lambda: predict_grid.backtest_records(
-        features, predict_grid.MIN_TRAIN_ROUNDS, PROFILE, previous=previous))
+        features, predict_grid.MIN_TRAIN_ROUNDS, PROFILE, previous=previous, opener=opener))
     pred = predict_grid.final_predictions(features, target, PROFILE, previous=previous)
     lanes = ["anchor", "direct", "blend"]
     predictions = lane_predictions({lane: pred[lane] for lane in lanes}, "driver",
@@ -357,7 +361,7 @@ def championship_payload(features, data, year, schedule, championship, *, rnd,
 # --- milestones ---------------------------------------------------------------
 
 def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, colors=None,
-                   shared=None):
+                   shared=None, opener=None):
     """The JSON document for one milestone; rnd=None means the next round.
     None when the round has nothing to score, such as a race milestone while
     the qualifying results are not published yet."""
@@ -381,7 +385,7 @@ def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, c
         print(f"{milestone}, round {target}: {pred['error']}")
         return None
     records = season_backtest(shared, mode, lambda: predict_extras.backtest_records(
-        features, predict_extras.MIN_TRAIN_ROUNDS, PROFILE, milestone, history))
+        features, predict_extras.MIN_TRAIN_ROUNDS, PROFILE, milestone, history, opener))
     summary = None
     if records:
         frame = pd.DataFrame(records)
@@ -633,7 +637,11 @@ def export_by_seasons(kind, module, build, out, year, rounds):
         for choice in choices:
             payload = build(data, year, schedule, rnd=rnd, colors=colors,
                             shared=shared[choice] if rnd else None,
-                            previous=earlier if choice == "both" else None)
+                            previous=earlier if choice == "both" else None,
+                            # the backtest's first rounds learn from the season
+                            # before whatever the choice: this season alone has
+                            # too few races before them
+                            opener=earlier)
             name = file_name(payload)
             if choice == default:
                 payloads.append(payload)
@@ -689,6 +697,8 @@ def export_extras(out, year=None, rounds=None):
     year, schedule, data = load_season(predict_extras, year)
     colors = season_colors(year)
     history = predict_extras.champion_history(year)
+    # the backtest's first rounds learn from the season before
+    opener = predict_extras.previous_season(year)
     completed = set(data["round"])
     sprints = set(data.loc[data["sprint_quali_pos"].notna(), "round"])
     payloads, latest, upcoming = [], {}, {}
@@ -699,7 +709,7 @@ def export_extras(out, year=None, rounds=None):
         def build(rnd):
             payload = extras_payload(data, year, schedule, milestone, rnd=rnd, colors=colors,
                                      history=history if milestone == "champion" else None,
-                                     shared=shared)
+                                     shared=shared, opener=opener)
             if payload is not None:
                 payloads.append(payload)
             return payload and file_name(payload)

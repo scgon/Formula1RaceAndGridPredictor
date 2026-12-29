@@ -1,5 +1,5 @@
 // The milestones page: all eight calls at a glance, or one of them in full.
-import { asphalt, callChart, callPointsChart, color, driverTag, footer, h, build, importance, linkSwitch, openIndex, percent, plural,
+import { asphalt, callChart, callPointsChart, color, driverTag, earlyRounds, footer, h, build, importance, linkSwitch, openIndex, percent, plural,
   POINTS, pointsChart, rulesLink, show, start, table, td, th, total } from "./common.js";
 
 // `points` is the colour class of a milestone the points rules cover
@@ -132,6 +132,7 @@ function record(data) {
   const scored = summary.rounds_scored;
   const count = (rate) => `${Math.round(rate * scored)} of ${scored}`;
   const readout = h("p", { class: "readout" }, "Point at or tap a dot to read the call.");
+  const early = earlyRounds(data, rounds, "rounds").trim();
   const given = rounds.filter((r) => r.hit !== null && r.pick_proba !== null).map((r) => r.pick_proba);
   const average = given.reduce((sum, p) => sum + p, 0) / given.length;
   const calls = (field, name) => rounds.map((r) => ({ round: r.round, right: r[field] === null ? null : r[field] === 1,
@@ -142,6 +143,7 @@ function record(data) {
       ? h("p", null, `The model picked right in ${count(summary.hit_rate)} rounds, and the simple rule in ${count(summary.baseline_hit_rate)}. `
         + `${data.milestone === "podium" ? "One of its three favourites was on the podium" : "The right driver was among its three favourites"} in ${count(summary.top3_hit_rate)}.`)
       : h("p", null, "None of this season's calls can be scored until the title is decided."),
+    early && h("p", { class: "quiet" }, early),
     // one title makes one outcome, and a few rounds prove nothing
     data.milestone !== "champion" && given.length >= 6 && Math.abs(average - summary.hit_rate) >= 0.1 && h("p", null,
       `It gave its picks a ${percent(average)} chance on average but was right ${percent(summary.hit_rate)} of the time, so read its chances as `
