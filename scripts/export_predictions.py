@@ -6,6 +6,7 @@
     site/data/championship/{year}-{round}-{drivers|constructors}.json
     site/data/extras/{year}-{round}-{milestone}.json
     site/data/custom/{year}.json and site/data/custom/app/
+    site/data/baselines/index.json and site/data/baselines/{year}.json
     site/data/previous/  the season before, with the same folders except custom
 
     python scripts/export_predictions.py
@@ -15,6 +16,10 @@
 The custom race has no prediction to export: its page runs the pipeline in the
 browser, so `custom` holds what that takes, the entrants of every race and
 copies of the pipeline's code and CSVs. It ignores --season and --rounds.
+
+`baselines` holds the simple rules the leaderboard page compares the models
+with (scripts/baselines.py), scored on every race and qualifying of the season
+that has one before it. It ignores --rounds.
 
 By default each other pipeline exports every completed round of the season it
 can predict (the first few have too little before them) and the next one on the
@@ -59,6 +64,7 @@ import numpy as np
 import pandas as pd
 import sklearn
 
+import baselines
 import f1_common
 import predict_championship
 import predict_custom_race
@@ -777,6 +783,36 @@ def export_custom(out, year=None, rounds=None):
     return index
 
 
+# --- baselines ----------------------------------------------------------------
+
+def baselines_payload(year, race, grid):
+    """The simple rules' records of one season, for the leaderboard page."""
+    return clean({
+        "schema_version": SCHEMA_VERSION,
+        "season": year,
+        "race": baselines.race_records(race, year),
+        "grid": baselines.grid_records(grid, year),
+    })
+
+
+def export_baselines(out, year=None, rounds=None):
+    year, _, race = load_season(predict_race, year)
+    _, _, grid = load_season(predict_grid, year)
+    folder = out / "baselines"
+    payload = baselines_payload(year, race, grid)
+    write_json(folder / f"{year}.json", payload)
+    index = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "season": year,
+        "previous": None,  # see export_kind
+        "file": f"{year}.json",
+        "races": [],
+    }
+    write_json(folder / "index.json", index)
+    return index
+
+
 EXPORTS = {
     "race": export_race,
     "grid": export_grid,
@@ -784,6 +820,7 @@ EXPORTS = {
     "extras": export_extras,
     "fantasy": export_fantasy,
     "custom": export_custom,
+    "baselines": export_baselines,
 }
 
 

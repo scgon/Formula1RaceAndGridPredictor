@@ -23,7 +23,8 @@ import predict_race
 
 SITE = Path(__file__).resolve().parents[1] / "site"
 PAGES = {"index": "race", "qualifying": "qualifying", "championship": "championship",
-         "milestones": "milestones", "fantasy": "fantasy", "custom": "custom", "points": "points"}
+         "milestones": "milestones", "fantasy": "fantasy", "custom": "custom", "points": "points",
+         "leaderboard": "leaderboard"}
 
 
 def _script(name):
