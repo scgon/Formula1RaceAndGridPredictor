@@ -389,7 +389,7 @@ def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, c
                    "hit_rate": frame["hit"].mean(),
                    "top3_hit_rate": frame["top3"].mean(),
                    "baseline_hit_rate": frame["base"].mean(),
-                   "points": int(15 * frame["hit"].sum())}
+                   "points": int(f1_common.CALL_POINTS * frame["hit"].sum())}
     return clean({
         "schema_version": SCHEMA_VERSION,
         "season": year,

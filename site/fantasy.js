@@ -1,6 +1,6 @@
 // The fantasy page: the best teams under the budget cap.
 import { asphalt, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch, nameTag, openIndex, percent, plural,
-  show, sortableTable, start, table, td, th, tooEarly } from "./common.js";
+  rulesLink, show, sortableTable, start, table, td, th, tooEarly } from "./common.js";
 
 const MODELS = {
   direct: { name: "Direct", about: "Predicts each driver's fantasy points outright." },
@@ -52,7 +52,8 @@ function record(data, lane, tagOf) {
     ["Season averages", summary.baseline_points], ["Best possible", summary.dream_points]];
   return build(section, null, [
     h("p", null, `Every race since round ${rounds[0].round} was replayed with a ${money(data.budget)} budget and a new team each time, using only what was known before it. `
-      + "A team picked on each driver's season average is the bar to beat."),
+      + "A team picked on each driver's season average is the bar to beat. These are fantasy points, which follow the game's own scoring. ",
+      rulesLink(), "."),
     lane === "delta" && h("p", { class: "quiet" }, "The form model isn't scored on its own, so the chart shows the direct model."),
     table([th("Team picked by"), th("Points", true), th("Per race", true), th("Share of the best possible", true)],
       rows.map(([label, total, chosen]) => h("tr", { class: chosen && "chosen" }, h("th", { scope: "row" }, label),
