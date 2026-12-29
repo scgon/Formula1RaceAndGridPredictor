@@ -50,51 +50,35 @@ with st.sidebar:
                     help="Execute the pipeline with the current settings — "
                          "changing settings never starts it automatically.")
 
-# Driver roster for the reference season (latest completed round).
-season_data = data[data["season"] == year]
-latest_round = season_data["round"].max()
-roster = (season_data[season_data["round"] == latest_round]
-          .sort_values("grid")
-          .drop_duplicates("driver"))
-drivers = roster["driver"].dropna().astype(str).tolist()
-# Replace Ocon (OCO) with Camara (CAM) for 2026 display
-if year == 2026:
-    drivers = ["CAM" if d == "OCO" else d for d in drivers]
+# The selected circuit's round in the reference season.
+circuit_row = schedule[schedule["EventName"] == circuit]
+target_round = int(circuit_row["RoundNumber"].iloc[0]) if not circuit_row.empty else None
 
-# Championship points order across the whole season.
+# Driver roster: the drivers who entered the selected round, in its real grid
+# order. The pipeline needs exactly that round's entrants, and line-ups change
+# during a season (in 2026 Haas ran Ocon, then Câmara), so the
+# latest round's line-up would not fit an earlier race. A round with no bundled
+# data falls back to the latest completed round.
+season_data = data[data["season"] == year]
+circuit_round_data = (season_data[season_data["round"] == target_round]
+                      if target_round is not None else season_data.iloc[0:0])
+has_round_data = not circuit_round_data.empty
+roster_rows = (circuit_round_data if has_round_data
+               else season_data[season_data["round"] == season_data["round"].max()])
+roster = roster_rows.sort_values("grid").drop_duplicates("driver")
+drivers = roster["driver"].dropna().astype(str).tolist()
+
+# Championship points order across the whole season, limited to the roster;
+# drivers with no points go at the end.
 championship_points = (season_data.groupby("driver")["points"]
                        .sum()
                        .sort_values(ascending=False))
-# Include all drivers from the roster; drivers with 0 points go at the end
-championship_order = championship_points.index.tolist()
-# Add any drivers from the roster who didn't score points (not in championship_points)
-for d in drivers:
-    if d not in championship_order:
-        championship_order.append(d)
-# Defensive: ensure championship_order has at least all drivers (fallback to roster order)
-if len(championship_order) < len(drivers):
-    for d in drivers:
-        if d not in championship_order:
-            championship_order.append(d)
-# Replace Ocon (OCO) with Camara (CAM) in championship order for 2026 display
-if year == 2026:
-    championship_order = ["CAM" if d == "OCO" else d for d in championship_order]
+championship_order = [d for d in championship_points.index.astype(str) if d in drivers]
+championship_order += [d for d in drivers if d not in championship_order]
 
 # True qualifying order for the SELECTED circuit (the round whose EventName matches),
 # not the most recent race.
-true_quali_order = []
-circuit_row = schedule[schedule["EventName"] == circuit]
-if not circuit_row.empty:
-    round_number = int(circuit_row["RoundNumber"].iloc[0])
-    circuit_round_data = season_data[season_data["round"] == round_number]
-    if not circuit_round_data.empty:
-        true_quali_order = (circuit_round_data.sort_values("grid")["driver"]
-                            .dropna()
-                            .astype(str)
-                            .tolist())
-# Replace Ocon (OCO) with Camara (CAM) in true qualifying order for 2026
-if year == 2026:
-    true_quali_order = ["CAM" if d == "OCO" else d for d in true_quali_order]
+true_quali_order = drivers if has_round_data else []
 
 PLACEHOLDER = "—"
 
@@ -115,6 +99,9 @@ if ("custom_selection" not in st.session_state
         or _last_year != year
         or _last_circuit != circuit):
     st.session_state["custom_selection"] = {pos: None for pos in range(1, len(drivers) + 1)}
+    # The roster changes with the round, so drop the dropdowns' old picks too.
+    for _key in [k for k in st.session_state if str(k).startswith("custom_pos_")]:
+        del st.session_state[_key]
     st.session_state["_custom_last_year"] = year
     st.session_state["_custom_last_circuit"] = circuit
 
@@ -215,10 +202,6 @@ unique_check = len(filled) == len(set(filled))
 # Convert profile to lowercase for the pipeline
 profile_lower = "optimized" if profile == "Optimized" else "fast"
 
-# Find the target round for the selected circuit
-circuit_row = schedule[schedule["EventName"] == circuit]
-target_round = int(circuit_row["RoundNumber"].iloc[0]) if not circuit_row.empty else None
-
 if run:
     if target_round is None:
         st.error("Could not find the selected circuit in the schedule.")
@@ -233,10 +216,7 @@ if run:
                             "the custom grid..."):
                 # Build features from the full data
                 features = custom.build_features(data)
-                # Convert display names (CAM) back to data names (OCO) for the pipeline
                 qualifying_order = list(st.session_state["custom_selection"].values())
-                if year == 2026:
-                    qualifying_order = ["OCO" if d == "CAM" else d for d in qualifying_order]
                 bundle = custom.custom_predictions(features, year, target_round, qualifying_order, profile=profile_lower)
                 # Use the gain model as the main prediction
                 gain = bundle["gain"]
@@ -245,9 +225,6 @@ if run:
                 pred.columns = ["predicted_position", "driver", "team", "grid", "predicted_finish"]
                 if "blend_pos" in gain.columns:
                     pred["blended_position"] = gain["blend_pos"].to_numpy()
-                # Convert prediction driver codes back to display names for 2026
-                if year == 2026:
-                    pred["driver"] = pred["driver"].apply(lambda d: "CAM" if d == "OCO" else d)
                 result = {
                     "prediction": pred,
                     "circuit": circuit,

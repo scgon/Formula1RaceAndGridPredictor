@@ -286,3 +286,46 @@ def test_fantasy_page_full_run_on_a_completed_round():
     assert at.dataframe  # optimal roster dataframe rendered
 
 
+
+
+def _custom_race_rounds():
+    """Rounds of the newest bundled season for the custom race page: the
+    last round, plus the newest earlier round whose line-up differs from it
+    (a driver change mid-season). The page must use each round's own
+    entrants, not the last round's."""
+    seasons = sorted(REPO_ROOT.glob("data/season_*.csv"))
+    if not seasons:
+        pytest.skip("no bundled season CSV")
+    frame = pd.read_csv(seasons[-1], dtype={"driver_number": str})
+    frame = frame[frame["grid"].notna()]
+    year = int(seasons[-1].stem.split("_")[1])
+    rounds = sorted(frame["round"].unique())
+    if len(rounds) < 2:
+        pytest.skip(f"the {year} season has fewer than two bundled rounds")
+    entrants = frame.groupby("round")["driver"].agg(frozenset)
+    last = rounds[-1]
+    changed = [r for r in rounds[1:-1] if entrants[r] != entrants[last]]
+    picked = [last] + changed[-1:]
+    events = frame.groupby("round")["event"].first()
+    return year, [(int(r), str(events[r])) for r in picked]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("autofill", ["custom_autofill_quali", "custom_autofill_champ"])
+def test_custom_race_page_uses_each_rounds_own_line_up(autofill):
+    year, rounds = _custom_race_rounds()
+    frame = pd.read_csv(REPO_ROOT / "data" / f"season_{year}.csv", dtype={"driver_number": str})
+    at = AppTest.from_file(str(PAGES / "page_custom_race.py"), default_timeout=900)
+    at.run()
+    assert not at.exception
+    at.sidebar.selectbox(key="custom_year").set_value(year)
+    for round_number, event in rounds:
+        if event not in at.sidebar.selectbox(key="custom_circuit").options:
+            pytest.skip(f"{event} is not in the {year} schedule")
+        at.sidebar.selectbox(key="custom_circuit").set_value(event)
+        at.run()
+        at.button(key=autofill).click().run()
+        at.sidebar.button(key="custom_race_run").click().run()
+        assert not at.exception and not at.error, event
+        predicted = set(at.session_state["custom_race_result"]["prediction"]["driver"])
+        assert predicted == set(frame.loc[frame["round"] == round_number, "driver"]), event
