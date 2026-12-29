@@ -44,6 +44,30 @@ def test_bundled_seasons_have_full_grids():
                 f"{path.name}: round {smallest} looks truncated ({counts.min()} rows)"
 
 
+def test_bundled_rounds_name_every_driver():
+    """A round saved while the provider lagged can miss a new driver's code;
+    form is keyed on that code, so the row would lose its history."""
+    for prefix in BUNDLED_KINDS:
+        for path in _bundled(prefix):
+            frame = pd.read_csv(path, dtype={"driver_number": str})
+            blank = frame.loc[frame["driver"].isna(), ["round", "driver_number"]]
+            assert blank.empty, f"{path.name}: no driver code for {blank.values.tolist()}"
+
+
+def test_race_and_qualifying_files_agree_on_every_round():
+    """The two files are fetched separately, so one can keep a result the
+    provider has corrected since (or lack times the other one has)."""
+    for path in _bundled("quali_season_"):
+        year = path.stem.split("_")[-1]
+        race_path = f1_common.DATA_DIR / f"season_{year}.csv"
+        quali, race = (pd.read_csv(p, dtype={"driver_number": str}) for p in (path, race_path))
+        both = race.merge(quali, on=["round", "driver_number"], suffixes=("_race", "_quali"))
+        for col in ("driver", "points", "quali_time"):
+            a, b = both[f"{col}_race"], both[f"{col}_quali"]
+            differ = both.loc[(a != b) & ~(a.isna() & b.isna()), ["round", "driver_number"]]
+            assert differ.empty, f"{year}: {col} differs for {differ.values.tolist()}"
+
+
 def test_team_colors_bundle_is_wellformed():
     frame = pd.read_csv(f1_common.TEAM_COLORS_CSV)
     assert list(frame.columns) == ["year", "team", "color"]
