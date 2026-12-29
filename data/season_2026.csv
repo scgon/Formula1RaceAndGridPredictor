@@ -395,28 +395,28 @@ round,event,driver_number,driver,team,grid,quali_time,finish,points,status,fp_ra
 18,United States Grand Prix,77,BOT,Cadillac F1 Team,19.0,97.523,20.0,0.0,Retired,,,,,,,3.4879999999999995
 18,United States Grand Prix,81,PIA,McLaren,7.0,94.803,7.0,6.0,Finished,,,,,,,0.7680000000000007
 18,United States Grand Prix,87,BEA,Haas F1 Team,13.0,96.031,22.0,0.0,Retired,,,,,,,1.996000000000009
-19,Mexico City Grand Prix,1,NOR,McLaren,6.0,76.728,5.0,10.0,Finished,,,,,,,0.2139999999999986
-19,Mexico City Grand Prix,10,GAS,Alpine F1 Team,9.0,77.153,10.0,1.0,Finished,,,,,,,0.63900000000001
-19,Mexico City Grand Prix,11,PER,Cadillac F1 Team,20.0,79.105,17.0,0.0,Finished,,,,,,,2.591000000000008
-19,Mexico City Grand Prix,12,ANT,Mercedes,4.0,76.707,3.0,15.0,Finished,,,,,,,0.1929999999999978
-19,Mexico City Grand Prix,14,ALO,Aston Martin,17.0,78.908,22.0,0.0,Retired,,,,,,,2.394000000000005
-19,Mexico City Grand Prix,16,LEC,Ferrari,3.0,76.633,4.0,12.0,Finished,,,,,,,0.1189999999999997
-19,Mexico City Grand Prix,18,STR,Aston Martin,19.0,79.072,21.0,0.0,Retired,,,,,,,2.558000000000007
-19,Mexico City Grand Prix,23,ALB,Williams,16.0,78.63,14.0,0.0,Finished,,,,,,,2.116
-19,Mexico City Grand Prix,27,HUL,Audi,10.0,77.306,16.0,0.0,Finished,,,,,,,0.7920000000000016
-19,Mexico City Grand Prix,3,VER,Red Bull,5.0,76.692,1.0,25.0,Finished,,,,,,,0.1779999999999972
-19,Mexico City Grand Prix,30,LAW,RB F1 Team,22.0,77.029,9.0,2.0,Finished,,,,,,,0.5150000000000006
-19,Mexico City Grand Prix,41,LIN,RB F1 Team,8.0,77.117,18.0,0.0,Retired,,,,,,,0.6030000000000086
-19,Mexico City Grand Prix,43,COL,Alpine F1 Team,11.0,77.64,8.0,4.0,Finished,,,,,,,1.1260000000000048
-19,Mexico City Grand Prix,44,HAM,Ferrari,1.0,76.514,2.0,18.0,Finished,,,,,,,0.0
-19,Mexico City Grand Prix,5,BOR,Audi,13.0,77.68,11.0,0.0,Finished,,,,,,,1.166000000000011
-19,Mexico City Grand Prix,50,HIR,Haas F1 Team,18.0,78.958,13.0,0.0,Finished,,,,,,,2.4440000000000026
-19,Mexico City Grand Prix,55,SAI,Williams,15.0,78.521,15.0,0.0,Finished,,,,,,,2.007000000000005
-19,Mexico City Grand Prix,6,HAD,Red Bull,7.0,76.9,12.0,0.0,Finished,,,,,,,0.3860000000000099
-19,Mexico City Grand Prix,63,RUS,Mercedes,2.0,76.523,6.0,8.0,Finished,,,,,,,0.0090000000000003
-19,Mexico City Grand Prix,77,BOT,Cadillac F1 Team,21.0,79.852,20.0,0.0,Retired,,,,,,,3.338000000000008
-19,Mexico City Grand Prix,81,PIA,McLaren,12.0,77.646,7.0,6.0,Finished,,,,,,,1.132000000000005
-19,Mexico City Grand Prix,87,BEA,Haas F1 Team,14.0,78.083,19.0,0.0,Retired,,,,,,,1.5690000000000026
+19,Mexico City Grand Prix,1,NOR,McLaren,6.0,76.728,5.0,10.0,Finished,0.1180833333333311,0.0,45.0,,,,0.2139999999999986
+19,Mexico City Grand Prix,10,GAS,Alpine F1 Team,9.0,77.153,17.0,0.0,Finished,0.615399999999994,0.5799999999999983,56.0,,,,0.63900000000001
+19,Mexico City Grand Prix,11,PER,Cadillac F1 Team,20.0,79.105,16.0,0.0,Finished,2.1357333333333344,1.5790000000000077,41.0,,,,2.591000000000008
+19,Mexico City Grand Prix,12,ANT,Mercedes,4.0,76.707,3.0,15.0,Finished,0.29300000000000637,0.0010000000000047748,53.0,,,,0.1929999999999978
+19,Mexico City Grand Prix,14,ALO,Aston Martin,17.0,78.908,22.0,0.0,Retired,1.0437333333333214,1.031000000000006,57.0,,,,2.394000000000005
+19,Mexico City Grand Prix,16,LEC,Ferrari,3.0,76.633,4.0,12.0,Finished,0.0,0.0,54.0,,,,0.1189999999999997
+19,Mexico City Grand Prix,18,STR,Aston Martin,19.0,79.072,21.0,0.0,Retired,6.705666666666659,1.7760000000000105,26.0,,,,2.558000000000007
+19,Mexico City Grand Prix,23,ALB,Williams,16.0,78.63,11.0,0.0,Finished,1.6243333333333396,1.7010000000000076,45.0,,,,2.116
+19,Mexico City Grand Prix,27,HUL,Audi,10.0,77.306,14.0,0.0,Finished,0.21939999999999316,0.960000000000008,54.0,,,,0.7920000000000016
+19,Mexico City Grand Prix,3,VER,Red Bull,5.0,76.692,1.0,25.0,Finished,0.5715833333333364,0.31100000000000705,29.0,,,,0.1779999999999972
+19,Mexico City Grand Prix,30,LAW,RB F1 Team,22.0,,7.0,6.0,Finished,0.0,0.5130000000000052,41.0,,,,
+19,Mexico City Grand Prix,41,LIN,RB F1 Team,8.0,77.117,18.0,0.0,Retired,0.33440000000000225,0.5370000000000061,59.0,,,,0.6030000000000086
+19,Mexico City Grand Prix,43,COL,Alpine F1 Team,11.0,77.64,15.0,0.0,Finished,1.1261333333333425,1.0520000000000067,36.0,,,,1.1260000000000048
+19,Mexico City Grand Prix,44,HAM,Ferrari,1.0,76.514,2.0,18.0,Finished,0.3059999999999974,0.4690000000000083,35.0,,,,0.0
+19,Mexico City Grand Prix,5,BOR,Audi,13.0,77.68,8.0,4.0,Finished,22.71199999999999,2.3470000000000084,6.0,,,,1.166000000000011
+19,Mexico City Grand Prix,50,HIR,Haas F1 Team,18.0,78.958,10.0,1.0,Finished,1.421199999999999,1.8539999999999992,34.0,,,,2.4440000000000026
+19,Mexico City Grand Prix,55,SAI,Williams,15.0,78.521,12.0,0.0,Finished,2.0663333333333327,1.4210000000000065,55.0,,,,2.007000000000005
+19,Mexico City Grand Prix,6,HAD,Red Bull,7.0,76.9,9.0,2.0,Finished,0.1323333333333352,0.4099999999999966,40.0,,,,0.3860000000000099
+19,Mexico City Grand Prix,63,RUS,Mercedes,2.0,76.523,6.0,8.0,Finished,0.4420000000000073,0.10600000000000875,43.0,,,,0.0090000000000003
+19,Mexico City Grand Prix,77,BOT,Cadillac F1 Team,21.0,79.852,20.0,0.0,Retired,2.2213999999999885,2.338000000000008,37.0,,,,3.338000000000008
+19,Mexico City Grand Prix,81,PIA,McLaren,12.0,77.646,13.0,0.0,Finished,0.5570000000000022,0.1950000000000074,52.0,,,,1.132000000000005
+19,Mexico City Grand Prix,87,BEA,Haas F1 Team,14.0,78.083,19.0,0.0,Retired,0.847999999999999,1.0220000000000056,56.0,,,,1.5690000000000026
 20,São Paulo Grand Prix,1,NOR,McLaren,1.0,87.47,1.0,25.0,Finished,,,,,,,0.7249999999999943
 20,São Paulo Grand Prix,10,GAS,Alpine F1 Team,15.0,93.449,14.0,0.0,Lapped,,,,,,,6.7039999999999935
 20,São Paulo Grand Prix,11,PER,Cadillac F1 Team,22.0,94.509,18.0,0.0,Lapped,,,,,,,7.763999999999996

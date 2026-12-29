@@ -482,15 +482,23 @@ def sprint_race_features(year, round_number):
     return pd.DataFrame.from_dict(rows, orient="index")
 
 
-def _merge_weekend_features(frame, year, round_number):
-    fp12 = common.practice_features(year, round_number, PRACTICE_SESSIONS_QUALI)
+def merge_practice(frame, year, round_number, mirror_only=False):
+    """Write the practice columns of one round's rows; those without data stay as they are."""
+    fp12 = common.practice_features(year, round_number, PRACTICE_SESSIONS_QUALI,
+                                    mirror_only=mirror_only)
     if not fp12.empty:
         for col in FP12_COLS:
             frame[col] = frame["driver_number"].map(fp12[col.replace("fp12_", "fp_", 1)])
-    fp = common.practice_features(year, round_number, PRACTICE_SESSIONS_RACE)
+    fp = common.practice_features(year, round_number, PRACTICE_SESSIONS_RACE,
+                                  mirror_only=mirror_only)
     if not fp.empty:
         for col in FP_COLS:
             frame[col] = frame["driver_number"].map(fp[col])
+    return frame
+
+
+def _merge_weekend_features(frame, year, round_number):
+    merge_practice(frame, year, round_number)
     sprint_quali = sprint_quali_features(year, round_number)
     if not sprint_quali.empty:
         for col in SPRINT_QUALI_COLS:
@@ -687,7 +695,8 @@ def load_upcoming_round_prequali(year, round_number, event_name, fallback):
     return _merge_weekend_features(frame, year, round_number)
 
 
-def collect_season(year, schedule, refresh=False, rate_limit_wait=None):
+def collect_season(year, schedule, refresh=False, rate_limit_wait=None,
+                   recheck_rounds=()):
     return common.collect_season(
         year, schedule,
         filename="extras_season_{year}.csv",
@@ -696,6 +705,7 @@ def collect_season(year, schedule, refresh=False, rate_limit_wait=None):
         load_round=load_completed_round,
         refresh=refresh,
         rate_limit_wait=rate_limit_wait,
+        recheck_rounds=recheck_rounds,
     )
 
 

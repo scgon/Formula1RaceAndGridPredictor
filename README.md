@@ -84,7 +84,10 @@ The project uses fastf1 historical data plus a local cache layer:
   data + hyperparameters + sklearn version, so an identical re-run (same
   settings, same data) reuses the previously fitted model instead of
   retraining. Safe to delete at any time; `--no-model-cache` opts out
-- `scripts/refresh_data.py` regenerates or updates bundled CSVs when needed
+- `scripts/refresh_data.py` regenerates or updates bundled CSVs when needed. It
+  fetches the rounds of the last 14 days again, to pick up post-race penalties
+- Practice laps that F1's live-timing archive does not give out without a login
+  come from [TracingInsights](https://github.com/TracingInsights) (Apache-2.0)
 - The GitHub workflow in `.github/workflows/refresh-data.yml` refreshes the bundled data on a schedule and on code pushes, then exports the predictions and publishes the static site
 - The web app re-fetches the small event schedule at most every 12 hours rather
   than pinning it for the process lifetime. If a refresh fails, it serves the
