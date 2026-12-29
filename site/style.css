@@ -188,10 +188,6 @@ th[aria-sort] button { color: var(--ink); text-decoration-style: solid; }
 .solo { margin-top: 1.5rem; }
 section.near { margin-top: 1.5rem; }
 
-.budget { display: grid; grid-template-columns: max-content 6rem minmax(0, 24rem); gap: .5rem .75rem; align-items: center; margin: 1rem 0 .5rem; }
-.budget input { font: inherit; color: inherit; accent-color: var(--red); min-width: 0; }
-.budget input[type=number] { background: var(--ground); border: 1px solid var(--baseline); border-radius: .25rem; padding: .375rem .5rem; }
-@media (max-width: 30rem) { .budget { grid-template-columns: auto 6rem; } .budget input[type=range] { grid-column: 1 / -1; } }
 .boost { margin-left: .625rem; color: var(--good); font-size: .875rem; font-weight: 700; }
 tr.total > * { font-weight: 700; border-bottom: 0; }
 

@@ -1,7 +1,6 @@
-// The fantasy page: picks the best team for the reader's budget from the exported projections.
+// The fantasy page: the best teams under the budget cap.
 import { asphalt, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch, nameTag, openIndex, percent, plural,
   show, sortableTable, start, table, td, th, tooEarly } from "./common.js";
-import { bestTeams, cheapestTeam } from "./optimizer.js";
 
 const MODELS = {
   direct: { name: "Direct", about: "Predicts each driver's fantasy points outright." },
@@ -15,18 +14,10 @@ const EXPLAIN = {
   prequali: "Qualifying hasn't happened yet. The models use season form and any practice data available.",
   pending: "Qualifying is done but its results aren't published yet, so the models predict without a grid.",
 };
-const HIGHEST = 200;
 
 const money = (v) => `$${v.toFixed(1)}M`;
 const points = (v) => (v === null ? "–" : v.toFixed(1).replace("-", "−"));
-const sum = (values) => values.reduce((total, v) => total + v, 0);
 const boosted = (team, asset) => (asset === team.drs ? 2 : 1);
-
-/** What a team really scored; null while any of its scores is unknown. */
-function scored(team) {
-  const assets = [...team.drivers, ...team.constructors];
-  return assets.some((a) => a.actual === null) ? null : sum(assets.map((a) => a.actual * boosted(team, a)));
-}
 
 function teamTable(team, post) {
   const row = (asset) => h("tr", null,
@@ -34,11 +25,10 @@ function teamTable(team, post) {
     td(money(asset.price), true), td(points(asset.points * boosted(team, asset)), true),
     post && td(points(asset.actual === null ? null : asset.actual * boosted(team, asset)), true));
   const byPoints = (list) => [...list].sort((a, b) => b.points - a.points);
-  const total = scored(team);
   return table([th("Pick"), th("Price", true), th("Projected", true), post && th("Scored", true)].filter(Boolean), [
     ...byPoints(team.drivers).map(row), ...byPoints(team.constructors).map(row),
     h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), td(money(team.cost), true),
-      td(points(team.points), true), post && td(points(total), true))]);
+      td(points(team.points), true), post && td(points(team.actual), true))]);
 }
 
 function record(data, lane, tagOf) {
@@ -90,82 +80,55 @@ start(async () => {
   const post = data.mode === "post";
   const assets = (list, key, get) => list.map((a) => ({ name: a[key], color: a.color, team: a.team, price: a.price,
     actual: a.actual_points, points: get(a) })).filter((a) => a.points !== null && a.points !== undefined);
-  const board = (get) => [assets(data.drivers, "driver", get), assets(data.constructors, "team", get)];
-  const lowest = Math.ceil(10 * cheapestTeam(data.drivers, data.constructors)) / 10;
-  const asked = Number(files.query.get("budget"));
-  let budget = asked >= lowest && asked <= HIGHEST ? Math.round(asked * 10) / 10 : data.budget;
   const tagOf = (code) => nameTag(code, data.drivers.find((d) => d.driver === code));
 
   const render = () => {
     const { lane } = state;
-    const [drivers, constructors] = board((a) => a.predictions[lane]?.points);
-    const [realDrivers, realConstructors] = board((a) => a.actual_points);
-    const result = h("div", { class: "lead" });
-    const others = h("div");
-    const boards = h("div", { class: "pair" });
-    const pick = () => {
-      const teams = bestTeams(drivers, constructors, budget);
-      const best = teams[0];
-      const chosen = new Set([...best.drivers, ...best.constructors]);
-      const dream = post && bestTeams(realDrivers, realConstructors, budget, 1)[0];
-      const total = scored(best);
-      result.replaceChildren(h("div", null, teamTable(best, post)),
-        h("aside", null, h("div", null, h("h2", null, `${points(best.points)} points projected`),
-          h("p", null, `${best.drs.name} gets the 2× boost. The team costs ${money(best.cost)}, leaving ${money(budget - best.cost)} unspent.`),
-          dream && total !== null && h("p", null, `It would have scored ${points(total)} points. The best possible team at this budget scored ${points(dream.points)}: `
-            + `${[...dream.drivers, ...dream.constructors].map((a) => a.name).join(", ")}, with ${dream.drs.name} boosted.`))));
-      const mark = (a) => (chosen.has(a) ? h("strong", null, nameTag(a.name, a), h("span", { class: "right" }, " ✓")) : nameTag(a.name, a));
-      others.replaceChildren(teams.length < 2 ? h("p", null, "No other team fits this budget.")
-        : table([th("Swap out"), th("Swap in"), th("Boosted"), th("Price", true), th("Projected", true), post && th("Scored", true)].filter(Boolean),
-          teams.slice(1).map((team) => {
-            const own = [...team.drivers, ...team.constructors];
-            const list = (names) => names.flatMap((a, i) => [i > 0 && ", ", nameTag(a.name, a)]);
-            return h("tr", null, td(list([...chosen].filter((a) => !own.includes(a)))), td(list(own.filter((a) => !chosen.has(a)))),
-              td(nameTag(team.drs.name, team.drs)), td(money(team.cost), true), td(points(team.points), true),
-              post && td(points(scored(team)), true));
-          })));
-      const columns = [
-        { name: "Price", get: (a) => a.price, show: money, high: true },
-        { name: "Projected", get: (a) => a.points, show: points, high: true },
-        { name: "Points per $1M", get: (a) => a.points / a.price, show: (v) => points(v), high: true },
-        post && { name: "Scored", get: (a) => a.actual, show: points, high: true },
-      ].filter(Boolean);
-      boards.replaceChildren(...[["Driver", drivers], ["Constructor", constructors]].map(([label, list]) =>
-        h("div", null, sortableTable([label], columns, list, (a) => [h("th", { scope: "row" }, mark(a))], 1, false))));
-    };
-
-    const amount = h("input", { type: "number", id: "budget", min: lowest, max: HIGHEST, step: "0.1", value: budget.toFixed(1), inputmode: "decimal" });
-    const slider = h("input", { type: "range", min: lowest, max: HIGHEST, step: "0.1", value: budget, "aria-label": "Budget in millions of dollars" });
-    const problem = h("p", { class: "quiet", role: "status" });
-    const change = (from, to) => {
-      const value = Math.round(Number(from.value) * 10) / 10;
-      const valid = from.value !== "" && value >= lowest && value <= HIGHEST;
-      problem.textContent = valid ? "" : `Enter a budget from ${money(lowest)}, the cheapest full team, to ${money(HIGHEST)}.`;
-      if (!valid || value === budget) return;
-      budget = value;
-      to.value = to === amount ? value.toFixed(1) : value;
-      files.query.set("budget", value);
-      history.replaceState(null, "", `?${files.query}`);
-      pick();
-    };
-    amount.addEventListener("input", () => change(amount, slider));
-    slider.addEventListener("input", () => change(slider, amount));
-    pick();
+    const get = (a) => a.predictions[lane]?.points;
+    const drivers = assets(data.drivers, "driver", get);
+    const constructors = assets(data.constructors, "team", get);
+    const find = (list, names) => names.map((name) => list.find((a) => a.name === name));
+    const teams = data.lineups[lane].map((team) => ({ cost: team.cost, points: team.points, actual: team.actual_points,
+      drivers: find(drivers, team.drivers), constructors: find(constructors, team.constructors), drs: find(drivers, [team.drs])[0] }));
+    const best = teams[0];
+    const { dream } = data.lineups;
+    const chosen = new Set([...best.drivers, ...best.constructors]);
+    const mark = (a) => (chosen.has(a) ? h("strong", null, nameTag(a.name, a), h("span", { class: "right" }, " ✓")) : nameTag(a.name, a));
+    const list = (picks) => picks.flatMap((a, i) => [i > 0 && ", ", nameTag(a.name, a)]);
+    const others = teams.length < 2 ? h("p", null, "No other team fits the budget.")
+      : table([th("Swap out"), th("Swap in"), th("Boosted"), th("Price", true), th("Projected", true), post && th("Scored", true)].filter(Boolean),
+        teams.slice(1).map((team) => {
+          const own = [...team.drivers, ...team.constructors];
+          return h("tr", null, td(list([...chosen].filter((a) => !own.includes(a)))), td(list(own.filter((a) => !chosen.has(a)))),
+            td(nameTag(team.drs.name, team.drs)), td(money(team.cost), true), td(points(team.points), true),
+            post && td(points(team.actual), true));
+        }));
+    const columns = [
+      { name: "Price", get: (a) => a.price, show: money, high: true },
+      { name: "Projected", get: (a) => a.points, show: points, high: true },
+      { name: "Points per $1M", get: (a) => a.points / a.price, show: (v) => points(v), high: true },
+      post && { name: "Scored", get: (a) => a.actual, show: points, high: true },
+    ].filter(Boolean);
 
     show(`${data.event} ${data.season}: F1 fantasy team`,
       asphalt(h("h1", null, data.event),
-      h("p", null, `The best fantasy team for ${data.season} round ${data.round}: five drivers, two constructors, and one driver whose points count twice. `,
+      h("p", null, `The best fantasy team for ${data.season} round ${data.round}: five drivers and two constructors for at most ${money(data.budget)}, with one driver's points counted twice. `,
         EXPLAIN[data.grid_pending ? "pending" : data.mode]),
       files.isLast(undefined, file) && h("p", { class: "notice" },
         "There's no upcoming race to pick a team for right now, so this is the latest one."),
       modelSwitch(MODELS, data.lanes, state),
-      h("div", { class: "budget" }, h("label", { for: "budget" }, "Budget, $M"), amount, slider),
-      problem, result,
+      h("div", { class: "lead" }, h("div", null, teamTable(best, post)),
+        h("aside", null, h("div", null, h("h2", null, `${points(best.points)} points projected`),
+          h("p", null, `${best.drs.name} gets the 2× boost. The team costs ${money(best.cost)}, leaving ${money(data.budget - best.cost)} unspent.`),
+          dream && best.actual !== null && h("p", null, `It would have scored ${points(best.actual)} points. The best possible team scored ${points(dream.points)}: `
+            + `${[...dream.drivers, ...dream.constructors].join(", ")}, with ${dream.drs} boosted.`)))),
       data.price_source === "bundled" && h("p", { class: "notice" },
         "The official prices for this race weren't available, so these are older or estimated ones.")),
       h("section", null, h("h2", null, "Next best teams"), others),
       h("section", null, h("h2", null, "Every driver and constructor"),
-        h("p", null, "✓ marks the team above."), boards,
+        h("p", null, "✓ marks the team above."),
+        h("div", { class: "pair" }, [["Driver", drivers], ["Constructor", constructors]].map(([label, rows]) =>
+          h("div", null, sortableTable([label], columns, rows, (a) => [h("th", { scope: "row" }, mark(a))], 1, false)))),
         h("p", { class: "quiet", style: { marginTop: ".75rem" } },
           "Scores are worked out from the results with an estimated pit stop and qualifying bonus for constructors, so they can differ from the official game.")),
       record(data, lane, tagOf),
