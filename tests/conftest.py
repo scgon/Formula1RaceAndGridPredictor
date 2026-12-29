@@ -36,3 +36,10 @@ def _no_history_pool():
     trains only on the synthetic frames each test builds."""
     predict_fantasy.HISTORY_POOL_SEASONS = ()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_remembered_practice():
+    """f1_common remembers practice sessions for the life of the process."""
+    f1_common._PRACTICE_FRAMES.clear()
+    yield

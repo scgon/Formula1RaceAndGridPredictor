@@ -21,9 +21,12 @@ grid pipeline's session loads are served from the fastf1 cache the race
 pipeline just filled), and the extras pipeline runs last — it loads the most
 sessions per round, so it is the likeliest to trip the rate limit (soft
 stop: resume by re-running). Every required column comes from Jolpica;
-practice pace needs F1's live-timing archive, which has required an F1 TV
-login since October 2026 and refuses CI runners, so rounds without it are
-reported as a warning and never fail the run. With
+practice pace comes from F1's live-timing archive (which has required an F1 TV
+login since October 2026 and refuses CI runners) or else from TracingInsights.
+Saved rounds without any are filled in from TracingInsights on every run, so
+--years also backfills practice pace of past seasons; what neither source has
+is reported as a warning and never fails the run. Rounds of the last
+RECHECK_DAYS days are fetched again, to pick up post-race penalties. With
 --wait-on-limit, hitting the rate limit makes collection sleep and retry
 instead of skipping rounds, so bulk generation takes longer but completes
 on its own. Exits non-zero when rounds are still missing (progress is
@@ -33,7 +36,7 @@ saved either way; simply run again later).
 import argparse
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipelines"))
@@ -49,6 +52,10 @@ import predict_race
 CSV_NAMES = {"race": "season_{year}.csv", "grid": "quali_season_{year}.csv",
              "extras": "extras_season_{year}.csv"}
 MODULES = {"race": predict_race, "grid": predict_grid, "extras": predict_extras}
+
+# Stewards' decisions, reviews and appeals can change a result days after the
+# race, so rounds this recent are fetched again although they are saved.
+RECHECK_DAYS = 14
 
 
 def required_columns(kind):
@@ -90,6 +97,15 @@ def missing_rounds(kind, year, schedule):
     return missing
 
 
+def recent_rounds(schedule):
+    """Completed rounds whose race started within the last RECHECK_DAYS days."""
+    since = f1_common.utc_now() - timedelta(days=RECHECK_DAYS)
+    completed = {rn for rn, _ in f1_common.completed_rounds(schedule)}
+    return [int(ev["RoundNumber"]) for _, ev in schedule.iterrows()
+            if int(ev["RoundNumber"]) in completed
+            and f1_common.session_utc(ev, "Race") >= since]
+
+
 def rounds_without_practice(kind, year):
     """Collected rounds in which no driver has a practice pace value."""
     path = f1_common.DATA_DIR / CSV_NAMES[kind].format(year=year)
@@ -102,10 +118,32 @@ def rounds_without_practice(kind, year):
     return [int(rn) for rn in has_pace[~has_pace].index]
 
 
+def fill_missing_practice(kind, year):
+    """Add practice pace from TracingInsights to saved rounds that have none.
+    Only the practice columns change, and no F1 API budget is used."""
+    rounds = rounds_without_practice(kind, year)
+    if not rounds:
+        return
+    path = f1_common.DATA_DIR / CSV_NAMES[kind].format(year=year)
+    # round_trip: every other value must be written back exactly as it was
+    data = pd.read_csv(path, dtype={"driver_number": str}, float_precision="round_trip")
+    filled = []
+    for rn in rounds:
+        rows = MODULES[kind].merge_practice(data[data["round"] == rn].copy(), year, rn,
+                                            mirror_only=True)
+        if rows["fp_best_delta"].notna().any():
+            data.loc[rows.index, rows.columns] = rows
+            filled.append(rn)
+    if filled:
+        data.to_csv(path, index=False)
+        print(f"Season {year} {kind}: added practice pace to round(s) "
+              f"{', '.join(map(str, filled))}")
+
+
 def warn_missing_practice(kind, year):
     """Report practice-pace gaps (as an annotation on GitHub Actions). Not a
-    failure: the models handle the missing values and a CI runner cannot
-    fetch them."""
+    failure: the models handle the missing values, and some sessions were
+    cancelled or too wet for any pace."""
     rounds = rounds_without_practice(kind, year)
     if rounds:
         prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "WARNING: "
@@ -168,13 +206,16 @@ def collect_year(year, wait_on_limit, collect_extras):
     # costs ~25-30 API calls per round, too expensive to trigger as a
     # side effect of --years on seasons that were never bundled.
     kinds = ("race", "grid", "extras") if collect_extras else ("race", "grid")
+    recent = recent_rounds(schedule)
     for kind in kinds:
         left = missing_rounds(kind, year, schedule)
-        if not left:
+        if not left and not recent:
             print(f"Season {year} {kind}: already complete")
             continue
-        print(f"Season {year} {kind}: {len(left)} round(s) to fetch")
-        MODULES[kind].collect_season(year, schedule, rate_limit_wait=wait_on_limit)
+        if left:
+            print(f"Season {year} {kind}: {len(left)} round(s) to fetch")
+        MODULES[kind].collect_season(year, schedule, rate_limit_wait=wait_on_limit,
+                                     recheck_rounds=recent)
         left = missing_rounds(kind, year, schedule)
         if left:
             print(f"Season {year} {kind}: {len(left)} round(s) still missing — run again later")
@@ -182,6 +223,7 @@ def collect_year(year, wait_on_limit, collect_extras):
         else:
             print(f"Season {year} {kind}: complete")
     for kind in kinds:
+        fill_missing_practice(kind, year)
         warn_missing_practice(kind, year)
     refresh_team_colors(year, schedule)
     return ok

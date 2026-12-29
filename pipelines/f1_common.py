@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 import joblib
 import numpy as np
@@ -42,6 +43,7 @@ import pandas as pd
 # the exception names are placeholders nothing raises.
 try:
     import fastf1
+    import requests
     from fastf1.exceptions import DataNotLoadedError, ErgastError, RateLimitExceededError
     from requests.exceptions import RequestException
 except ModuleNotFoundError as exc:
@@ -362,6 +364,14 @@ TRANSIENT_LOAD_MAX_TOTAL_WAIT_SECS = 600
 # walking a whole season only burns the hourly API budget.
 TEAM_COLOR_LOOKUP_ROUNDS = 3
 
+# F1's live-timing archive needs a login, so practice laps it refuses are read
+# from TracingInsights (github.com/TracingInsights, Apache-2.0) instead: one
+# JSON file of parallel lists per session, in folders named like fastf1's
+# EventName and session name.
+PRACTICE_MIRROR_URL = ("https://raw.githubusercontent.com/TracingInsights/"
+                       "{year}/main/{event}/{session}/session_laptimes.json")
+PRACTICE_MIRROR_TIMEOUT_SECS = 20
+
 # --- verbosity ---------------------------------------------------------------
 
 #: CLI output level, selected with the shared -v/--verbose and -q/--quiet
@@ -528,8 +538,7 @@ def pole_seconds(qres: pd.DataFrame) -> float:
     return min(times) if times else np.nan
 
 
-def clean_practice_laps(session: fastf1.core.Session) -> pd.DataFrame:
-    laps = session.laps
+def clean_practice_laps(laps: pd.DataFrame | None) -> pd.DataFrame:
     if laps is None or laps.empty:
         return pd.DataFrame()
     clean = laps[
@@ -546,8 +555,8 @@ def clean_practice_laps(session: fastf1.core.Session) -> pd.DataFrame:
     return clean
 
 
-def practice_session_frame(session: fastf1.core.Session) -> pd.DataFrame | None:
-    clean = clean_practice_laps(session)
+def practice_session_frame(laps: pd.DataFrame | None) -> pd.DataFrame | None:
+    clean = clean_practice_laps(laps)
     if clean.empty:
         return None
     best_lap = clean.groupby("DriverNumber")["seconds"].min()
@@ -568,18 +577,87 @@ def practice_session_frame(session: fastf1.core.Session) -> pd.DataFrame | None:
     })
 
 
-def practice_features(year: int, round_number: int, sessions: Iterable[str]) -> pd.DataFrame:
+def mirror_practice_laps(year: int, event_name: str, session_name: str) -> pd.DataFrame:
+    """One practice session's laps from TracingInsights, with the columns
+    clean_practice_laps reads from fastf1's session.laps. Empty when the file
+    does not exist (no such session, or not published yet); any other failure
+    is printed and also counts as no data. Plain requests, not fastf1's
+    session: these downloads must not use up the F1 API's hourly budget."""
+    url = PRACTICE_MIRROR_URL.format(year=year, event=quote(event_name),
+                                     session=quote(session_name))
+    try:
+        response = requests.get(url, timeout=PRACTICE_MIRROR_TIMEOUT_SECS)
+        if response.status_code == 404:
+            return pd.DataFrame()
+        response.raise_for_status()
+        raw = response.json()
+        # missing values are the string "None" in these files
+        columns = {key: pd.Series(raw[key], dtype=object).replace("None", np.nan)
+                   for key in ("dNum", "stint", "lap", "time", "pin", "pout",
+                               "iacc", "status")}
+        if len({len(column) for column in columns.values()}) != 1:
+            raise ValueError("lists of different lengths")
+        return pd.DataFrame({
+            "DriverNumber": columns["dNum"].astype(str),
+            "Stint": pd.to_numeric(columns["stint"]),
+            "LapNumber": pd.to_numeric(columns["lap"]),
+            "LapTime": pd.to_timedelta(pd.to_numeric(columns["time"]), unit="s"),
+            "PitInTime": pd.to_numeric(columns["pin"]),
+            "PitOutTime": pd.to_numeric(columns["pout"]),
+            "IsAccurate": columns["iacc"].eq(True),
+            "TrackStatus": columns["status"].astype(str),
+        })
+    except (RequestException, ValueError, TypeError, KeyError) as exc:
+        vprint(1, f"  TracingInsights {year} {event_name} {session_name}: "
+                  f"unreadable ({type(exc).__name__}: {exc})")
+        return pd.DataFrame()
+
+
+# (year, round, session identifier) -> practice_session_frame of a session that
+# had laps. The pipelines read the same sessions, and every load the archive
+# refuses costs about 12 API calls. Sessions without laps are not kept: they
+# may be published later.
+_PRACTICE_FRAMES: dict[tuple[int, int, str], pd.DataFrame | None] = {}
+
+
+def _practice_frame(year: int, round_number: int, identifier: str,
+                    mirror_only: bool) -> pd.DataFrame | None:
+    key = (year, round_number, identifier)
+    if key in _PRACTICE_FRAMES:
+        return _PRACTICE_FRAMES[key]
+    try:
+        session = fastf1.get_session(year, round_number, identifier)
+    except Exception:
+        return None  # the weekend has no such session
+    laps = None
+    if not mirror_only:
+        try:
+            session.load(laps=True, telemetry=False, weather=False, messages=False)
+            laps = session.laps
+        except Exception:
+            pass
+    if laps is None or laps.empty:
+        laps = mirror_practice_laps(year, str(session.event["EventName"]), session.name)
+    if laps.empty:
+        return None
+    try:
+        frame = practice_session_frame(laps)
+    except Exception:
+        return None
+    _PRACTICE_FRAMES[key] = frame
+    return frame
+
+
+def practice_features(year: int, round_number: int, sessions: Iterable[str],
+                      mirror_only: bool = False) -> pd.DataFrame:
     """Aggregate practice pace features over the given session identifiers:
     ("FP1", "FP2", "FP3") for the race pipeline, ("FP1", "FP2") for the grid
-    pipeline (day-before-quali constraint)."""
+    pipeline (day-before-quali constraint). Sessions fastf1 has no laps for
+    come from TracingInsights; mirror_only skips fastf1 altogether (for bulk
+    backfills, which would exhaust the F1 API's hourly budget)."""
     frames = []
     for identifier in sessions:
-        try:
-            session = fastf1.get_session(year, round_number, identifier)
-            session.load(laps=True, telemetry=False, weather=False, messages=False)
-            frame = practice_session_frame(session)
-        except Exception:
-            frame = None
+        frame = _practice_frame(year, round_number, identifier, mirror_only)
         if frame is not None:
             frames.append(frame)
     if not frames:
@@ -592,13 +670,25 @@ def practice_features(year: int, round_number: int, sessions: Iterable[str]) -> 
     )
 
 
+def _keep_cached_columns(frame: pd.DataFrame, cached: pd.DataFrame) -> pd.DataFrame:
+    """Fill the columns a re-fetched round has no value in at all from its
+    cached rows: a source that has gone away since (practice laps behind the
+    live-timing login) must not erase what was collected while it worked."""
+    old = cached[cached["round"].isin(frame["round"])].set_index("driver_number")
+    for col in frame.columns.intersection(old.columns):
+        if frame[col].isna().all() and old[col].notna().any():
+            frame[col] = frame["driver_number"].map(old[col])
+    return frame
+
+
 def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
                    required_columns: Collection[str], result_column: str,
                    load_round: Callable[[int, int, str], pd.DataFrame],
                    refresh: bool = False,
                    rate_limit_wait: float | None = None,
                    stale_rounds: Callable[[pd.DataFrame],
-                                          Collection[int]] | None = None
+                                          Collection[int]] | None = None,
+                   recheck_rounds: Collection[int] = ()
                    ) -> pd.DataFrame:
     """Fetch completed rounds into the season CSV, reusing whatever is cached.
 
@@ -619,6 +709,9 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
                      The merge dedupes keep="last", so re-fetched rows
                      replace the cached ones; a skipped re-fetch (rate
                      limit, load failure) leaves the cached rows in place.
+    recheck_rounds   cached rounds to fetch again although they are complete,
+                     because results can still change (post-race penalties);
+                     merged like stale ones, and fetched after all others
 
     Network and Ergast request errors are retried with exponential backoff,
     up to TRANSIENT_LOAD_MAX_TOTAL_WAIT_SECS of sleep per call. A
@@ -648,6 +741,13 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
             print(f"Season {year}: re-fetching {len(refetching)} incomplete "
                   f"cached round(s): {[rn for rn, _ in refetching]}")
     todo += refetching
+    planned = {rn for rn, _ in todo}
+    rechecking = [(rn, name) for rn, name in completed
+                  if rn in recheck_rounds and rn not in planned]
+    if rechecking:
+        print(f"Season {year}: checking {len(rechecking)} saved round(s) for "
+              f"changed results: {[rn for rn, _ in rechecking]}")
+    todo += rechecking
     print(f"Season {year}: {len(completed)} completed rounds ({len(have)} cached, "
           f"{len(todo)} to fetch)")
 
@@ -701,6 +801,8 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
             print(f"  round {rn:>2} ({name}) skipped: no classified results yet")
             continue
         vprint(1, f"  fetched round {rn:>2}  {name}")
+        if cached is not None and rn in have:
+            frame = _keep_cached_columns(frame, cached)
         frames.append(frame)
     if rate_limited:
         print("  Rounds fetched so far are saved; the rest will download on the next run.")

@@ -704,3 +704,37 @@ def test_collect_season_keeps_cached_rows_when_the_refetch_fails(
     assert len(data) == 2
     saved = pd.read_csv(tmp_path / "season_2020.csv")
     assert len(saved) == 2
+
+
+def _recheck(monkeypatch, tmp_path, load):
+    """collect_season over one complete saved round that is checked again."""
+    monkeypatch.setattr(f1_common, "DATA_DIR", tmp_path)
+    schedule = pd.DataFrame([_schedule_row(1, "One", f1_common.utc_now() - timedelta(days=7))])
+    pd.DataFrame({
+        "round": [1, 1], "driver_number": ["1", "2"], "driver": ["A", "B"],
+        "finish": [1.0, 2.0], "fp_best_delta": [0.0, 0.5],
+    }).to_csv(tmp_path / "season_2020.csv", index=False)
+    return f1_common.collect_season(
+        2020, schedule, filename="season_{year}.csv",
+        required_columns=REQUIRED, result_column="finish", load_round=load,
+        recheck_rounds=[1])
+
+
+def test_collect_season_rechecks_saved_rounds(monkeypatch, tmp_path):
+    def _penalised(year, rn, name):
+        frame = _loader_frame(rn)
+        frame["finish"] = [2.0, 1.0]
+        frame["fp_best_delta"] = np.nan  # practice is no longer available
+        return frame
+
+    data = _recheck(monkeypatch, tmp_path, _penalised)
+    assert data["finish"].tolist() == [2.0, 1.0]
+    assert data["fp_best_delta"].tolist() == [0.0, 0.5]  # not erased
+    assert pd.read_csv(tmp_path / "season_2020.csv")["finish"].tolist() == [2.0, 1.0]
+
+
+def test_collect_season_keeps_saved_rows_when_the_recheck_fails(monkeypatch, tmp_path):
+    def _down(year, rn, name):
+        raise f1_common.DataNotLoadedError("nothing published")
+
+    assert _recheck(monkeypatch, tmp_path, _down)["finish"].tolist() == [1.0, 2.0]
