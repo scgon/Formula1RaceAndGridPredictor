@@ -1,5 +1,5 @@
 // The race page: the predicted finishing order against the grid and the result.
-import { asphalt, byPosition, compared, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+import { asphalt, byPosition, compared, driverTag, firstChart, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
   openerNotice, openIndex, orderChart, percent, place, plural, projectionChart, scoreTable, show, sortableTable, start,
   table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
 
@@ -73,6 +73,7 @@ function record(race, lane, compare) {
     section.append(h("p", null, "There aren't enough completed races yet to score the models."));
     return section;
   }
+  const calls = h("p", { class: "readout" }, "Point at or tap a round to read who was picked.");
   const early = rounds.filter((r) => Math.min(r.gain_train_rounds, r.direct_train_rounds) < 2);
   const name = MODELS[lane].name;
   const shown = compare ?? [{ key: lane, name }];
@@ -94,6 +95,13 @@ function record(race, lane, compare) {
       + "Order match: 1 means the whole order was right, 0 means no better than chance."),
     early.length > 0 && h("p", { class: "quiet" },
       `Round ${early.map((r) => r.round).join(", ")} had only one race to learn from, so the models could do no more than repeat the grid.`),
+    h("h3", { style: { marginTop: "2rem" } }, "Predicted and actual winner, race by race"),
+    h("p", { class: "quiet" }, "A green outline marks a right call."),
+    calls,
+    firstChart({ rounds, models: shown, actual: "Winner", readout: calls,
+      entry: (code) => race.drivers.find((d) => d.driver === code),
+      label: `Actual winner of each race against the pick of ${compare ? "every model" : `the ${name} model`}. The race by race table has the same names.`,
+      describe: (r) => `Round ${r.round}, ${r.event}: ${r.actual_top1} won. ${shown.map((m) => `${m.name} model picked ${r[`${m.key}_top1`]}`).join(", ")}.` }),
     h("h3", { style: { marginTop: "2rem" } }, "Average miss by race, in places"),
     lineKey(series), readout,
     lineChart({ rounds, series, readout,

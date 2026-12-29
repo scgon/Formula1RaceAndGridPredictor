@@ -129,6 +129,9 @@ svg .chequer { fill: var(--ink); }
 .following .car { opacity: .15; }
 .following .car.on { opacity: 1; }
 .following .car.on .track { stroke-width: 4; opacity: 1; }
+svg .tile { fill: var(--panel); }
+svg .tile.right-call { stroke: var(--good); stroke-width: 2.5; }
+svg .column { fill: none; stroke: var(--ink); stroke-width: 1.5; }
 .series { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
 .series.dream { stroke: var(--ink); stroke-dasharray: 2 5; stroke-linecap: round; }
 .series.alt { stroke: var(--alt); }
