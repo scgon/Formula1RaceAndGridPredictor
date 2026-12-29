@@ -1,5 +1,5 @@
 // The qualifying page: the predicted order against the last qualifying and the result.
-import { asphalt, byPosition, compared, driverTag, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+import { asphalt, byPosition, compared, driverTag, firstChart, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
   openerNotice, openIndex, orderChart, percent, place, plural, scoreTable, show, sortableTable, start,
   table, td, th, tooEarly, topThree, trainedOn, withPrevious } from "./common.js";
 
@@ -72,6 +72,7 @@ function record(data, lane, compare) {
   const series = [...shown.map((m, i) => ({ name: `${m.name} model`, get: (r) => r[`${m.key}_mae`], cls: ["", "alt", "alt2"][i] })),
     { name: "Last qualifying", get: (r) => r.persistence_mae, cls: "base" }];
   const readout = h("p", { class: "readout" }, "Point at or tap a round to read its numbers.");
+  const calls = h("p", { class: "readout" }, "Point at or tap a round to read who was picked.");
   const early = rounds.filter((r) => Math.min(r.anchor_train_rounds, r.direct_train_rounds) < 2);
   return build(section, null, [
     h("p", null, `Scored over ${plural(rounds.length, "qualifying session")}, each predicted using only the rounds before it${withPrevious(data) ? `, those of ${data.season - 1} included` : ""}. `
@@ -88,6 +89,13 @@ function record(data, lane, compare) {
       + "Order match: 1 means the whole order was right, 0 means no better than chance."),
     early.length > 0 && h("p", { class: "quiet" },
       `Round ${early.map((r) => r.round).join(", ")} had too little to learn from, so the models could do little more than repeat the last qualifying.`),
+    h("h3", { style: { marginTop: "2rem" } }, "Predicted and actual pole, round by round"),
+    h("p", { class: "quiet" }, "A green outline marks a right call."),
+    calls,
+    firstChart({ rounds, models: shown, actual: "Pole", readout: calls,
+      entry: (code) => data.drivers.find((d) => d.driver === code),
+      label: `Actual pole of each round against the pick of ${compare ? "every model" : `the ${name} model`}. The round by round table has the same names.`,
+      describe: (r) => `Round ${r.round}, ${r.event}: ${r.actual_top1} took pole. ${shown.map((m) => `${m.name} model picked ${r[`${m.key}_top1`]}`).join(", ")}.` }),
     h("h3", { style: { marginTop: "2rem" } }, "Average miss by round, in places"),
     lineKey(series), readout,
     lineChart({ rounds, series, readout,

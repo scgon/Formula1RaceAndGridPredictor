@@ -432,6 +432,58 @@ export function callChart({ rows, label, readout }) {
     }));
 }
 
+/** Who came first in each round, and under it who each model said would. Rounds
+    are backtest records; `models` are {key, name}. */
+export function firstChart({ rounds, models, actual, entry, label, describe, readout }) {
+  const idle = readout.textContent;
+  const rows = [{ name: actual, code: (r) => r.actual_top1 },
+    ...models.map(({ key, name }) => ({ name, code: (r) => r[`${key}_top1`], model: true }))];
+  const left = 16 + 8 * Math.max(...rows.map((row) => row.name.length));
+  const total = 44; // the column counting the right calls
+  const [head, line] = [22, 36];
+  const y = (i) => head + i * line + (i ? 8 : 0); // the result stands apart
+  const bottom = y(rows.length - 1) + line;
+  return responsive((width) => {
+    const step = Math.min(56, (width - left - total) / rounds.length);
+    const end = left + rounds.length * step;
+    const svg = s("svg", { viewBox: `0 0 ${width} ${bottom + 2}`, height: bottom + 2, role: "img", "aria-label": label });
+    const cursor = s("rect", { y: head - 2, width: step, height: bottom - head + 2, class: "column", visibility: "hidden" });
+    svg.append(cursor,
+      s("text", { x: 0, y: 14, class: "minor" }, "Round"),
+      s("text", { x: end + total, y: 14, "text-anchor": "end", class: "minor" }, "Right"),
+      s("line", { x1: 0, x2: end + total, y1: y(1) - 4, y2: y(1) - 4, class: "hair" }));
+    rounds.forEach((r, i) => svg.append(s("text", { x: left + (i + 0.5) * step, y: 14, "text-anchor": "middle", class: "minor" }, r.round)));
+    rows.forEach((row, i) => {
+      svg.append(s("text", { x: 0, y: y(i) + 20 }, row.name));
+      rounds.forEach((r, j) => {
+        const code = row.code(r);
+        const x = left + j * step;
+        const right = row.model && code === r.actual_top1;
+        svg.append(s("rect", { x: x + 2, y: y(i) + 2, width: step - 4, height: 28, class: right ? "tile right-call" : "tile" }),
+          s("rect", { x: x + 5, y: y(i) + 25, width: step - 10, height: 3, style: { fill: color(entry(code)) } }),
+          s("text", { x: x + step / 2, y: y(i) + 19, "text-anchor": "middle" }, code));
+      });
+      if (row.model) svg.append(s("text", { x: end + total, y: y(i) + 20, "text-anchor": "end" },
+        `${rounds.filter((r) => row.code(r) === r.actual_top1).length}/${rounds.length}`));
+    });
+    const read = (event) => {
+      const px = event.clientX - svg.getBoundingClientRect().left;
+      const i = Math.floor((px - left) / step);
+      if (i < 0 || i >= rounds.length) return;
+      cursor.setAttribute("x", left + i * step);
+      cursor.setAttribute("visibility", "visible");
+      readout.textContent = describe(rounds[i]);
+    };
+    svg.append(s("rect", { x: 0, y: 0, width, height: bottom, fill: "transparent", onpointermove: read, onpointerdown: read,
+      onpointerleave: (e) => {
+        if (e.pointerType !== "mouse") return;
+        cursor.setAttribute("visibility", "hidden");
+        readout.textContent = idle;
+      } }));
+    return svg;
+  }, left + total + rounds.length * 40);
+}
+
 // --- what the models look at -----------------------------------------------------
 
 /** One list of bars per trained model; `lists` maps its heading (empty for a
