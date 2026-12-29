@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+import f1_common as common
 import predict_extras
 import webapp_common as wc
 
@@ -305,11 +306,11 @@ else:
 
     # --- milestone points table ----------------------------------------------
     st.subheader("Milestone points")
-    st.caption("+15 when the model's top pick achieved the milestone, 0 otherwise. "
-               "Maximum 15 points per round.")
+    st.caption(f"+{common.CALL_POINTS} when the model's top pick achieved the milestone, 0 otherwise. "
+               f"Maximum {common.CALL_POINTS} points per round.")
 
     pts = bt[["round", "event", "hit"]].copy()
-    pts["points"] = pts["hit"] * 15
+    pts["points"] = pts["hit"] * common.CALL_POINTS
     pts = pts[["round", "event", "points"]].rename(
         columns={"round": "Round", "event": "Event", "points": "Model"})
     pts["Round"] = pts["Round"].astype("Int64")

@@ -1,7 +1,7 @@
 // The custom race page: the reader sets the grid of a past race, and the
 // project's own pipeline predicts the finish in their browser (custom-worker.js).
-import { asphalt, byPosition, compared, driverTag, footer, h, modelState, modelSwitch, nameTag, openIndex, orderChart, place, plural,
-  show, sortableTable, start, td, topThree } from "./common.js";
+import { asphalt, byPosition, compared, driverTag, footer, h, modelState, modelSwitch, nameTag, MOST_PODIUM, openIndex, orderChart, place, plural,
+  podiumPoints, POINTS, rulesLink, show, sortableTable, start, td, topThree } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the finishes projected by the other two models." },
@@ -141,6 +141,26 @@ function predictor() {
 const describe = (d, lane) => `${d.driver}, ${d.team}: starts ${place(d.start)}, predicted `
   + `${place(d.predictions[lane].position)} (projected ${d.predictions[lane].projected_finish.toFixed(1)}).`;
 
+/** The real podium, for a prediction made from the real grid: only that one can
+    be scored. */
+function realPodium(run) {
+  if (!sameOrder(run.order, run.race.drivers.map((d) => d.driver))) return null;
+  const podium = [1, 2, 3].map((n) => run.drivers.find((d) => d.finish === n)?.driver);
+  return podium.every(Boolean) ? podium : null;
+}
+const firstThree = (run, m) => byPosition(run.drivers, m).slice(0, 3).map((d) => d.driver);
+
+function pointsSection(run, lane, podium) {
+  return h("section", null, h("h2", null, "Podium points"),
+    h("p", null, `A driver predicted in the right podium place earns ${POINTS.exact} points, one on the podium in another place ${POINTS.misplaced}. `,
+      !podium && "A grid of your own has no real result to score against. Set the real grid to see what the models earn. ", rulesLink(), "."),
+    podium && h("dl", { class: "bars score" }, run.lanes.flatMap((m) => {
+      const points = podiumPoints(firstThree(run, m), podium);
+      return [h("dt", null, m === lane ? h("strong", null, MODELS[m].name) : MODELS[m].name),
+        h("dd", null, h("i", { style: { width: `${(75 * points) / MOST_PODIUM}%` } }), `${points} of ${MOST_PODIUM}`)];
+    })));
+}
+
 function resultTable(run, lane) {
   const own = !sameOrder(run.order, run.race.drivers.map((d) => d.driver));
   const columns = [
@@ -241,23 +261,26 @@ start(async () => {
 
   function draw(state) {
     const { lane } = state;
+    const podium = realPodium(run);
     const readout = h("p", { class: "readout" }, "Point at or tap a driver to follow them.");
     results.replaceChildren(h("section", { class: "asphalt" },
       h("h2", null, `Predicted finish: ${run.race.event} ${run.season}`),
       modelSwitch(MODELS, run.lanes, state),
-      h("div", { class: "lead" },
+      h("div", { class: "lead scored" },
         h("div", null, readout, orderChart({ drivers: run.drivers, lane, compare: compared(MODELS, run.lanes, state), finished: false, from: "start", boxes: true,
           heads: ["Grid", "Predicted"], cuts: [[3, "podium"], [10, "points"]], readout, describe,
           label: "Your starting grid and the predicted order. The table below has the same numbers." })),
-        h("aside", null, topThree({ title: "Podium picks", heads: ["1st", "2nd", "3rd"], actual: null,
+        h("aside", null, topThree({ title: "Podium picks", heads: ["1st", "2nd", "3rd"], actual: podium, score: podiumPoints,
           tag: (code) => driverTag(run, code),
           picks: run.lanes.map((m) => ({ name: MODELS[m].name, chosen: m === lane,
-            codes: byPosition(run.drivers, m).slice(0, 3).map((d) => d.driver) })) })))),
+            codes: firstThree(run, m) })),
+          note: { title: "On the podium, wrong place", key: "✓ right place, ~ on the podium in another place" } })))),
     h("section", null, h("h2", null, "Full prediction"), ...resultTable(run, lane).filter(Boolean),
       h("p", { class: "quiet", style: { marginTop: ".5rem" } },
         `The models learned from the ${plural(run.train_races, "race")} before this one, back to ${run.train_from}. `
         + "They know the grid, recent form, points and past results at the circuit, but not practice pace or the weather. "
-        + "The less your grid looks like a real one, the less the prediction means.")));
+        + "The less your grid looks like a real one, the less the prediction means.")),
+    pointsSection(run, lane, podium));
   }
 
   const [, year, round] = /^(\d{4})-(\d{2})$/.exec(query.get("race") ?? "") ?? [];

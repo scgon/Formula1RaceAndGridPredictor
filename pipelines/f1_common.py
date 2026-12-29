@@ -334,6 +334,9 @@ def opener_pending(schedule: pd.DataFrame, session: str, now: pd.Timestamp) -> b
     return practice is not None and start is not None and practice < now < start
 
 
+# what one right pole or milestone call earns (the podium's 15/5 rule is
+# predict_race.podium_points); site/common.js repeats it as POINTS.call
+CALL_POINTS = 10
 MIN_TRAIN_ROUNDS = 5
 STINT_WINDOW = 5
 STINT_MIN_LAPS = 3

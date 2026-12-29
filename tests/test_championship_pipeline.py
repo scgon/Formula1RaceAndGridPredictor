@@ -180,7 +180,7 @@ def test_backtest_records_carry_blend_fields():
     assert records
     for rec in records:
         for field in ("blend_mae", "blend_champion", "blend_podium",
-                      "blend_corr", "blend_top1"):
+                      "blend_points", "blend_corr", "blend_top1"):
             assert field in rec
         assert rec["blend_champion"] in (0, 1)
         assert rec["blend_top1"] in set(features["driver"])
@@ -211,6 +211,9 @@ def test_backtest_records_score_against_final_standings():
         assert rec[f"{field}_mae"] >= 0
         assert rec[f"{field}_champion"] in (0, 1)
         assert 0 <= rec[f"{field}_podium"] <= 3
+        # 5 for each of the top three found, 10 more for each in its own place
+        extra = rec[f"{field}_points"] - 5 * rec[f"{field}_podium"]
+        assert extra in range(0, 10 * rec[f"{field}_podium"] + 1, 10)
         assert rec[f"{field}_top1"] in set(features["driver"])
     assert rec["actual_top1"] == features.loc[
         (features["year"] == 2024) & (features["round"] == 3) &
