@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from sklearn.ensemble import HistGradientBoostingClassifier
 
+import f1_common
 import predict_extras
 
 
@@ -553,3 +554,25 @@ def test_load_completed_round_waits_for_the_quali_classification(monkeypatch):
     _stub_sessions(monkeypatch, [np.nan] * 4)
     with pytest.raises(predict_extras.DataNotLoadedError):
         predict_extras.load_completed_round(2026, 1, "Test")
+
+
+def _bundled_rounds(year, rounds):
+    """The first rounds of a tracked milestone CSV, as features."""
+    data = pd.read_csv(f1_common.BASE_DIR / "data" / f"extras_season_{year}.csv",
+                       dtype={"driver_number": str})
+    return predict_extras.build_features(data[data["round"] <= rounds])
+
+
+@pytest.mark.parametrize("milestone", ["pole", "fastest_lap"])
+def test_the_backtest_opens_with_the_previous_season(milestone):
+    """The season's first rounds, too few to learn from alone, are predicted
+    with the previous season; the later ones exactly as before."""
+    features, opener = _bundled_rounds(2026, 4), _bundled_rounds(2025, 4)
+    alone = predict_extras.backtest_records(features, 2, milestone=milestone)
+    assert [r["round"] for r in alone] == [3, 4]
+    records = predict_extras.backtest_records(features, 2, milestone=milestone, opener=opener)
+    assert [r["round"] for r in records] == [1, 2, 3, 4]
+    assert [r["with_previous"] for r in records] == [True, True, False, False]
+    assert records[2:] == alone
+    model, train, used, _ = predict_extras.train_model(features, 1, milestone, previous=opener)
+    assert sorted(train["round"].unique()) == [-999, -998, -997, -996]

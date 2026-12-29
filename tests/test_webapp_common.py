@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 
+import numpy
 import pandas as pd
 import pytest
 
@@ -237,3 +238,23 @@ def test_ranked_bars_chart_builds_offline():
     # a head(n) subset renders just the top n bars (probability_chart reuse)
     top = wc.ranked_bars_chart(table, "driver", "pred_final", {}, "pts", n=2)
     assert top.to_dict()["height"] == 30 + 28 * 2
+
+
+def test_train_seasons_caption_takes_numpy_targets(monkeypatch):
+    """An Auto target comes back as a numpy integer (it crashed the race and
+    qualifying pages' default run)."""
+    shown = []
+    monkeypatch.setattr(wc.st, "caption", shown.append)
+    wc.train_seasons_caption({"year": 2026, "both_seasons": numpy.bool_(False),
+                                         "target": numpy.int64(23), "train_rounds": 22,
+                                         "entrants_assumed": False})
+    assert shown == ["Trained on 22 rounds from 2026."]
+
+
+def test_early_rounds_note_names_the_rounds_that_borrowed():
+    records = [{"round": r, "with_previous": r < 3} for r in (1, 2, 3)]
+    assert wc.early_rounds_note(records, 2026) == (
+        "Rounds 1, 2 also learned from 2025: this season had too few rounds before them "
+        "to learn from alone.")
+    assert wc.early_rounds_note(records, 2026, both_seasons=True) is None
+    assert wc.early_rounds_note(records[2:], 2026) is None

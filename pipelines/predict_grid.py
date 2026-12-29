@@ -421,7 +421,8 @@ def blend_record(rec, anchor, direct, anchor_train, direct_train, actual_top3, p
     return rec
 
 
-def backtest_records(features, min_train_rounds, profile="fast", models="both", previous=None):
+def backtest_records(features, min_train_rounds, profile="fast", models="both", previous=None,
+                     opener=None):
     """Rolling backtest of the selected models; one metrics dict per predicted
     round. models picks what trains: "both" (default), "anchor", "direct" or
     "blend" (the average of both lanes' projections, which trains both
@@ -434,21 +435,28 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
     and the number of rounds each model trained on (used by the web app).
     Prints one live progress line per trained model (streamed into the web
     app's download log).
+
+    `previous` (the previous season's features) trains every round. A round
+    with fewer than `min_train_rounds` earlier rounds this season is skipped,
+    unless `opener` holds the previous season's features: then it trains on
+    that season too. Each record says whether its training set included the
+    previous season (`with_previous`).
     """
     rounds = sorted(features["round"].unique())
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     records = []
     for r in rounds:
-        if sum(1 for x in rounds if x < r) < min_train_rounds:
+        train_previous = common.backtest_previous(rounds, r, min_train_rounds, previous, opener)
+        if train_previous is False:
             continue
         event = str(features.loc[features["round"] == r, "event"].iloc[0])
         try:
             if models in ("both", "anchor", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training anchor model{tune_note}...")
-                anchor_model, anchor_train, anchor_used, _ = train_model(features, r, "anchor", profile, previous)
+                anchor_model, anchor_train, anchor_used, _ = train_model(features, r, "anchor", profile, train_previous)
             if models in ("both", "direct", "blend"):
                 common.vprint(1, f"backtest round {r:>2}  {event}: training direct model{tune_note}...")
-                direct_model, direct_train, direct_used, _ = train_model(features, r, "direct", profile, previous)
+                direct_model, direct_train, direct_used, _ = train_model(features, r, "direct", profile, train_previous)
         except ValueError:
             continue
         anchor = direct = None
@@ -464,7 +472,7 @@ def backtest_records(features, min_train_rounds, profile="fast", models="both", 
         pole = pole_row.iloc[0]
         actual_top3 = set(features.loc[(features["round"] == r) & (features["quali_pos"] <= 3), "driver"])
         persistence = anchor_value(scored).rank(method="first")
-        rec = {"round": r, "event": event}
+        rec = {"round": r, "event": event, "with_previous": train_previous is not None}
         if anchor is not None and models != "blend":
             anchor_top1 = anchor.iloc[0]["driver"]
             rec.update({

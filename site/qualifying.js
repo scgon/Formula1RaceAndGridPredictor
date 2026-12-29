@@ -80,7 +80,7 @@ function record(data, lane, compare) {
   const scores = Object.fromEntries(Object.entries(summary).map(([m, values]) => [m, { ...values, points: poles[m] ?? null }]));
   const early = rounds.filter((r) => Math.min(r.anchor_train_rounds, r.direct_train_rounds) < 2);
   return build(section, null, [
-    h("p", null, `Scored over ${plural(rounds.length, "qualifying session")}, each predicted using only the rounds before it${withPrevious(data) ? `, those of ${data.season - 1} included` : ""}. `
+    h("p", null, `Scored over ${plural(rounds.length, "qualifying session")}, each predicted using only the rounds before it${withPrevious(data) ? `, those of ${data.season - 1} included` : ""}.${earlyRounds(data, rounds, "rounds")} `
       + "Repeating the last qualifying order is the bar to beat."),
     scoreTable(scores, MODELS, lane, [
       ["Average miss", (m) => m.mae, (v) => `${v.toFixed(2)} places`, Math.min],

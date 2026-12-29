@@ -630,6 +630,18 @@ export function linkSwitch(label, items, about) {
 /** Whether a race or qualifying model learned from the previous season too. */
 export const withPrevious = (data) => data.training.seasons[0] < data.season;
 
+/** A sentence naming the backtest rounds that learned from the previous
+    season too although the page's own model did not: the season's first
+    rounds, which had too few rounds before them. Empty when there are none. */
+export function earlyRounds(data, rounds, word) {
+  if (data.training?.seasons && withPrevious(data)) return "";
+  const early = rounds.filter((r) => r.with_previous).map((r) => r.round);
+  if (!early.length) return "";
+  const many = early.length > 1;
+  return ` ${many ? "Rounds" : "Round"} ${early.join(", ")} also learned from ${data.season - 1}, `
+    + `since this season had too few ${word} before ${many ? "them" : "it"}.`;
+}
+
 /** What a race or qualifying model learned from, for the footer. */
 export const trainedOn = ({ train_rounds: rounds, seasons }, word) =>
   `Trained on ${plural(rounds, word)} from ${seasons.join(" and ")}.`;

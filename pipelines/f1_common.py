@@ -313,6 +313,22 @@ def training_rounds(features: pd.DataFrame, target_round: int,
     return pd.concat([earlier, current], ignore_index=True) if len(current) else earlier
 
 
+def backtest_previous(rounds: ArrayLike, target_round: int, min_train_rounds: int,
+                      previous: pd.DataFrame | None, opener: pd.DataFrame | None):
+    """The previous-season features a backtest prediction of `target_round`
+    trains on (None: this season only), or False when the round is skipped.
+
+    `previous` trains every round. A round with fewer than `min_train_rounds`
+    earlier rounds this season is skipped, unless `opener` (the previous
+    season's features) is given: then it trains on the previous season too,
+    the only way the season's first rounds can be predicted honestly."""
+    if sum(1 for x in rounds if x < target_round) >= min_train_rounds:
+        return previous
+    if opener is None:
+        return False
+    return previous if previous is not None else opener
+
+
 def round_fit_options(rounds: ArrayLike) -> dict[str, Any]:
     """The train_or_load options that depend on the training rounds: a pooled
     set decays more slowly and bounds the tuner."""

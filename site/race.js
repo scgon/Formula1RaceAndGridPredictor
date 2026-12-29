@@ -1,5 +1,5 @@
 // The race page: the predicted finishing order against the grid and the result.
-import { asphalt, byPosition, compared, driverTag, firstChart, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
+import { asphalt, byPosition, compared, driverTag, earlyRounds, firstChart, footer, h, build, importance, lineChart, lineKey, modelState, modelSwitch,
   MOST_PODIUM, openerNotice, openIndex, orderChart, percent, place, plural, podiumBars, podiumPoints, POINTS, pointsChart,
   projectionChart, rulesLink, scoreTable, SHADES, show, sortableTable, start, table, td, th, tooEarly, topThree, total, trainedOn,
   withPrevious } from "./common.js";
@@ -82,8 +82,8 @@ function record(race, lane, compare) {
     { name: "Grid order", get: (r) => r.grid_mae, cls: "base" }];
   const readout = h("p", { class: "readout" }, "Point at or tap a race to read its numbers.");
   return build(section, null, [
-    h("p", null, `Scored over ${plural(rounds.length, "race")}, each predicted using only the races before it${withPrevious(race) ? `, those of ${race.season - 1} included` : ""}. `
-      + "Grid order is the bar to beat."),
+    h("p", null, `Scored over ${plural(rounds.length, "race")}, each predicted using only the races before it${withPrevious(race) ? `, those of ${race.season - 1} included` : ""}.`
+      + `${earlyRounds(race, rounds, "races")} Grid order is the bar to beat.`),
     scoreTable(summary, MODELS, lane, [
       ["Average miss", (m) => m.mae, (v) => `${v.toFixed(2)} places`, Math.min],
       ["Winner right", (m) => m.winner_hit_rate, percent, Math.max],

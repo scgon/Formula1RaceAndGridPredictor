@@ -51,10 +51,13 @@ function season(year, sources) {
   }).filter(({ possible }) => possible);
   const all = { points: total(rows, (r) => r.points), possible: total(rows, (r) => r.possible) };
   const sum = (r) => total(sources, ({ key }) => r[key] ?? 0);
+  // the season's first rounds had too few races before them to learn from alone
+  const early = sources.some(({ data }) => data.backtest.rounds.some((r) => r.with_previous));
   const cells = ({ points, possible }) => [td(points, true), td(possible, true), td(percent(points / possible), true)];
   section.append(
     h("p", null, `Over ${plural(rounds.length, "round")} the models scored ${all.points} of a possible ${all.possible} points, `
-      + `${(all.points / rounds.length).toFixed(1)} a weekend. Every prediction was made knowing only what came before it. `
+      + `${(all.points / rounds.length).toFixed(1)} a weekend. Every prediction was made knowing only what came before it`
+      + `${early ? `, and the first rounds also learned from ${year - 1}, since this season had too few races before them` : ""}. `
       + "The podium and pole are the blended model's."),
     pointsChart({ rounds, most: Math.max(...rounds.map(sum), MOST_PODIUM),
       bars: [sources.map(({ key, name, cls }) => ({ name, cls, get: (r) => r[key] ?? 0 }))],

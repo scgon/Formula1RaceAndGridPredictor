@@ -63,6 +63,7 @@ with st.sidebar:
     completed = wc.completed_round_numbers(schedule)
     selection = wc.target_selectbox(KIND, schedule, set(completed), milestone)
     min_train = wc.first_backtest_control(KIND, completed)
+    from_start = wc.first_backtest_auto(KIND)
     profile = wc.model_profile_input(KIND)
     run_pressed = st.button("Run prediction", type="primary", key=f"{KIND}_run",
                             help="Execute the pipeline with the current settings — "
@@ -80,7 +81,7 @@ if reload_pressed:
 if run_pressed:
     result = wc.run_extras_pipeline(year, st.session_state[VERSION_KEY],
                                     force_refresh, selection, min_train, profile,
-                                    milestone)
+                                    milestone, from_start)
     if "error" in result:
         st.session_state[ERROR_KEY] = result["error"]
     else:
@@ -101,7 +102,7 @@ if result is None:
     st.stop()
 
 if result["settings"] != (year, st.session_state[VERSION_KEY], force_refresh,
-                          selection, min_train, profile, milestone):
+                          selection, min_train, profile, milestone, from_start):
     st.warning("Settings changed since the last run — press **Run prediction** to update the results.")
 
 # --- unpack the run --------------------------------------------------------
@@ -226,6 +227,9 @@ if result["milestone"] == "champion":
 else:
     st.caption("Each round predicted using only the rounds before it — the selected model's "
                "top pick against its naive baseline.")
+    early_note = wc.early_rounds_note(records, used_year)
+    if early_note:
+        st.caption(early_note)
 
 if not records:
     st.info("Not enough completed rounds for a backtest yet.")

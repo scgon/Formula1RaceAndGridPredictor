@@ -176,3 +176,45 @@ def test_export_opens_the_season_on_its_first_weekend(monkeypatch):
             collect_season=lambda year, schedule: _season(1).iloc[:0] if year == 2031 else _season(1),
             opener_ready=lambda year, schedule: ready)
         assert export_predictions.load_season(module)[0] == expected
+
+
+@pytest.mark.parametrize("before, previous, opener, expected", [
+    (5, None, None, None), (5, "prev", "prev", "prev"),  # enough rounds: as chosen
+    (2, None, None, False), (2, "prev", None, False),  # too few and no opener: skipped
+    (2, None, "prev", "prev"), (0, "prev", "prev", "prev")])  # too few: the previous season helps
+def test_which_backtest_rounds_learn_from_the_previous_season(before, previous, opener, expected):
+    rounds = list(range(1, before + 2))
+    assert f1_common.backtest_previous(rounds, before + 1, 5, previous, opener) == expected
+
+
+@pytest.mark.parametrize("kind", MODULES)
+def test_the_backtest_opens_with_the_previous_season(bundled, kind):
+    """The season's first rounds, too few to learn from alone, are only
+    predicted with the previous season; later ones keep the chosen seasons."""
+    module = MODULES[kind]
+    features = module.build_features(_season(ROUNDS))
+    opener = module.previous_season(2030, 1, "both")
+    first = 3 if kind == "grid" else 2  # the anchor model needs a previous quali
+    alone = module.backtest_records(features, 2)
+    assert [r["round"] for r in alone] == list(range(first + (kind == "race"), ROUNDS + 1))
+    assert not any(r["with_previous"] for r in alone)
+    records = module.backtest_records(features, 2, opener=opener)
+    assert [r["round"] for r in records] == list(range(1, ROUNDS + 1))
+    assert [r["with_previous"] for r in records] == [True, True] + [False] * (ROUNDS - 2)
+    # the rounds after the opening ones are the same predictions as before
+    later = {r["round"]: r for r in alone}
+    for rec in records[2:]:
+        assert rec == {**later[rec["round"]], "with_previous": False}
+    both = module.backtest_records(features, 2, previous=opener, opener=opener)
+    assert all(r["with_previous"] for r in both) and len(both) == ROUNDS
+
+
+@pytest.mark.parametrize("kind", MODULES)
+def test_every_exported_backtest_covers_the_first_rounds(bundled, tmp_path, kind):
+    index = EXPORTS[kind](tmp_path)
+    latest = json.loads((tmp_path / kind / index["latest"]).read_text())
+    rounds = latest["backtest"]["rounds"]
+    assert rounds[0]["round"] == 1 and len(rounds) == ROUNDS
+    early = [r["round"] for r in rounds if r["with_previous"]]
+    assert early == (list(range(1, ROUNDS + 1)) if latest["training"]["seasons"][0] < 2030
+                     else list(range(1, f1_common.MIN_TRAIN_ROUNDS + 1)))

@@ -367,9 +367,11 @@ def prepare_features(kind, season, target, mode, event_name, milestone=None):
 
 
 def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
-                 profile="fast", train_seasons="auto"):
+                 profile="fast", train_seasons="auto", from_start=False):
     """Execute the full pipeline once with the given settings. train_seasons
-    is the CLI's --train-seasons choice (see train_seasons_input).
+    is the CLI's --train-seasons choice (see train_seasons_input). from_start
+    (the first backtest round left on Auto) lets the backtest's first rounds,
+    which this season alone cannot train, learn from the previous season.
 
     Returns a render bundle for the page (stored in st.session_state by the
     caller), or {"error": message} when the run failed. Download progress is
@@ -408,8 +410,10 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
                                  "Set **Training seasons** to both seasons to predict it."
                         if used_year - 1 in bundled_years(kind) else
                         f"Round {target} cannot be predicted: there is no earlier data to learn from."}
+            opener = mod.previous_season(used_year, 1, "both") if from_start else None
             with st.spinner(f"Running rolling backtest (one model pair per round){tune_note}..."):
-                records = mod.backtest_records(features, min_train, profile, previous=previous)
+                records = mod.backtest_records(features, min_train, profile, previous=previous,
+                                               opener=opener)
             with st.spinner("Training final models and computing permutation importance..."):
                 if direct_only:
                     pred = mod.final_predictions(features, target, profile, models="direct",
@@ -430,7 +434,7 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
                 "for the grid-anchored forecast.")
         return {
             "settings": (year, data_version, force_refresh, selection, min_train, profile,
-                         train_seasons),
+                         train_seasons, from_start),
             "requested_year": year,
             "year": used_year,
             "both_seasons": previous is not None,
@@ -469,7 +473,7 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
 
 
 def run_extras_pipeline(year, data_version, force_refresh, selection, min_train,
-                        profile="fast", milestone="pole"):
+                        profile="fast", milestone="pole", from_start=False):
     """Execute the extras pipeline for ONE selected milestone model
     (the `milestone` key of predict_extras.TARGETS: pole, winner, podium,
     first_dnf, fastest_lap, sprint_pole, sprint_win or champion) with the
@@ -478,7 +482,7 @@ def run_extras_pipeline(year, data_version, force_refresh, selection, min_train,
     Returns a render bundle for the extras page (stored in
     st.session_state by the caller), or {"error": message} when the run
     failed. Download progress and the per-model training lines stream live
-    into a log element, like run_pipeline.
+    into a log element, like run_pipeline. from_start as for run_pipeline.
     """
     log_box = st.empty()
     tune_note = " (tuning hyperparameters per model)" if profile == "optimized" else ""
@@ -501,15 +505,17 @@ def run_extras_pipeline(year, data_version, force_refresh, selection, min_train,
                        if milestone == "champion" else None)
             with st.spinner(f"Running rolling backtest (one {milestone.replace('_', ' ')} "
                             f"model per round){tune_note}..."):
+                opener = (predict_extras.previous_season(used_year)
+                          if from_start and milestone != "champion" else None)
                 records = predict_extras.backtest_records(features, min_train, profile,
-                                                          milestone, history)
+                                                          milestone, history, opener)
             with st.spinner("Training final model and computing permutation importance..."):
                 pred = predict_extras.final_predictions(features, target, profile, milestone,
                                                        history)
                 imp = predict_extras.importance_frame(pred)
         return {
             "settings": (year, data_version, force_refresh, selection, min_train, profile,
-                         milestone),
+                         milestone, from_start),
             "requested_year": year,
             "year": used_year,
             "target": target,
@@ -834,12 +840,17 @@ def train_seasons_input(kind):
 def train_seasons_caption(result):
     """What the models of this run learned from."""
     year = result["year"]
-    seasons = ([str(year - 1)] * result["both_seasons"]
-               + [str(year)] * (result["target"] > 1))  # nothing before round 1
+    # int(): an Auto target is a numpy integer, and a list times a numpy bool fails
+    seasons = ([str(year - 1)] * int(result["both_seasons"])
+               + [str(year)] * int(result["target"] > 1))  # nothing before round 1
     st.caption(f"Trained on {result['train_rounds']} round{'s' * (result['train_rounds'] != 1)} "
                f"from {' and '.join(seasons)}."
                + (" The entry list is not published yet, so the drivers and teams shown are "
                   f"those of the last {year - 1} race." if result["entrants_assumed"] else ""))
+
+
+#: The First backtest round selectbox's default.
+AUTO_FIRST_BACKTEST = "Auto (recommended)"
 
 
 def first_backtest_control(kind, completed, from_round_one=False):
@@ -847,7 +858,9 @@ def first_backtest_control(kind, completed, from_round_one=False):
 
     "Auto (recommended)" — the default — applies the pipeline default
     (MIN_TRAIN_ROUNDS completed rounds of training data before the first
-    predicted round). An explicit round starts the backtest there, with all
+    predicted round); on the race, qualifying and milestone pages it also
+    predicts the rounds before that, which then learn from the previous
+    season too where it is bundled (see first_backtest_auto). An explicit round starts the backtest there, with all
     completed rounds before it training the first model. The earliest
     explicit round differs per pipeline: the race backtest can predict
     round 2 (trained on round 1 only), while the qualifying anchor model
@@ -861,13 +874,19 @@ def first_backtest_control(kind, completed, from_round_one=False):
     """
     skip = 0 if from_round_one else 2 if kind == "grid" else 1
     explicit = completed[skip:]
-    options = {"Auto (recommended)": None}
+    options = {AUTO_FIRST_BACKTEST: None}
     for rn in explicit:
         options[f"Round {rn}"] = rn
-    help_text = (f"Auto starts at the first round with the pipeline default of "
-                 f"{f1_common.MIN_TRAIN_ROUNDS} completed rounds before it. An explicit "
-                 "round starts the backtest there; all rounds before it train the "
-                 "first model.")
+    if kind in ("race", "grid", "extras"):
+        help_text = (f"Auto starts at round 1. The rounds with fewer than "
+                     f"{f1_common.MIN_TRAIN_ROUNDS} completed rounds before them also learn "
+                     "from the previous season, when it is bundled. An explicit round "
+                     "starts the backtest there; all rounds before it train the first model.")
+    else:
+        help_text = (f"Auto starts at the first round with the pipeline default of "
+                     f"{f1_common.MIN_TRAIN_ROUNDS} completed rounds before it. An explicit "
+                     "round starts the backtest there; all rounds before it train the "
+                     "first model.")
     if kind == "grid" and not from_round_one:
         help_text += (" Round 2 cannot be predicted: the anchor model needs each "
                       "driver's previous qualifying result.")
@@ -877,6 +896,14 @@ def first_backtest_control(kind, completed, from_round_one=False):
     if selected is None:
         return f1_common.MIN_TRAIN_ROUNDS
     return sum(1 for r in completed if r < selected)
+
+
+def first_backtest_auto(kind):
+    """Whether the First backtest round selectbox (first_backtest_control) is
+    on Auto: then the race, qualifying and milestone backtests also predict
+    the season's first rounds, with the previous season added to their
+    training set where it is bundled."""
+    return st.session_state.get(f"{kind}_first_backtest", AUTO_FIRST_BACKTEST) == AUTO_FIRST_BACKTEST
 
 
 def first_backtest_season_control(kind, complete_seasons):
@@ -973,6 +1000,21 @@ def degenerate_training_note(order_desc):
         f":material/info: This round's models were trained on a single round of data — "
         f"too few rows for the model to make a single tree split, so the predictions "
         f"below basically reproduce {order_desc}.")
+
+
+def early_rounds_note(records, year, both_seasons=False):
+    """Caption naming the backtest rounds that learned from the previous
+    season too although the page's own model did not (the season's first
+    rounds, see first_backtest_auto); None when there are none."""
+    if both_seasons:
+        return None
+    early = [int(rec["round"]) for rec in records if rec.get("with_previous")]
+    if not early:
+        return None
+    many = len(early) > 1
+    return (f"{'Rounds' if many else 'Round'} {', '.join(map(str, early))} also learned from "
+            f"{year - 1}: this season had too few rounds before {'them' if many else 'it'} "
+            "to learn from alone.")
 
 
 def degenerate_backtest_note(bt, train_cols, order_desc):
