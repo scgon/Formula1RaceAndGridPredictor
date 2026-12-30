@@ -3,6 +3,7 @@
 A Python project that predicts Formula 1 race results, qualifying grids, final championship standings, weekend milestone outcomes, optimal F1 Fantasy lineups, and the outcome of hypothetical races built from a custom qualifying grid, using historical data from fastf1 and machine learning models built with scikit-learn.
 
 [![Tests](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml/badge.svg)](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml)
+[![Cloudflare deploy](https://img.shields.io/github/deployments/scgon/Formula1RaceAndGridPredictor/cloudflare?label=Cloudflare%20deploy)](https://github.com/scgon/Formula1RaceAndGridPredictor/deployments)
 
 Predictions site: https://f1-predictions.scgon.workers.dev (updated every six hours)
 

@@ -169,6 +169,9 @@ jobs:
     if: ${{ !cancelled() && needs.export.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: # makes GitHub record each deploy, which the README's badge shows
+      name: cloudflare
+      url: https://f1-predictions.scgon.workers.dev
     outputs:
       deployed: ${{ steps.deploy.outcome }} # skipped without the secrets
     steps:
