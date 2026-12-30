@@ -37,14 +37,14 @@ from pathlib import Path
 _STAMP_ATTR = "_src_stamp"
 
 # The app's whole import chain, in dependency order: f1_common first (the
-# pipelines import it), then retirements (predict_race imports it) and the
-# six pipelines (predict_championship imports
+# pipelines import it), then the odds modules (each imports the ones before
+# it, predict_race the last) and the six pipelines (predict_championship imports
 # predict_race, predict_custom_race imports predict_race), webapp_common last
 # (it imports every pipeline itself). webapp_common pulls in every module
 # anyway, so all pages verify the same complete chain — whichever page runs
 # first after a code pull heals the process for all of them.
-MODULES = ("f1_common", "retirements", "predict_race", "predict_grid", "milestone_odds", "predict_extras",
-           "predict_championship", "predict_fantasy", "predict_custom_race",
+MODULES = ("f1_common", "retirements", "milestone_odds", "win_odds", "predict_race", "predict_grid",
+           "predict_extras", "predict_championship", "predict_fantasy", "predict_custom_race",
            "webapp_common")
 
 

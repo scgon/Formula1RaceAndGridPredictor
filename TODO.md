@@ -4,7 +4,7 @@
 
 - [ ] **Weather features** — air/track temp and rainfall from fastf1 `session.weather_data` for quali and race. Wet sessions are where the models most likely mispredict; also worth a "session was wet" flag as a training feature on past rounds.
 - [ ] **Prediction uncertainty** — quantile variants of the models (`HistGradientBoostingRegressor(loss="quantile")`); compare their P10–P90 range with the simulated one of `--retirement-odds`, which uses the same noise for every driver.
-- [ ] **Sharper win chances** — the simulated win chances (`retirements.chances`) are too cautious about favorites: drivers given 35-50% won 64% of the time in 2023-2026. The same noise for every driver is the likely cause; try less of it at the front, chosen on 2019-2022 (`experiments/retirement_odds`).
+- [ ] **Sharper podium chances** — noise that grows with the projected place (its square root) gave better podium chances after qualifying in both 2019-2022 and 2023-2026, and worse ones before qualifying (`experiments/win_chances`); the race simulation still uses the same noise for every driver.
 - [ ] **More than one previous season (race/grid pipelines)** — `--train-seasons both` adds the season before; whether older ones help too is untested (`experiments/previous_season_training` compares setups).
 - [ ] **Learned ensemble weights** — replace the fixed 50/50 gain-or-anchor/direct blend with weights learned from strictly out-of-fold backtest predictions. Compare against the simple average to make sure the extra flexibility earns its keep.
 - [ ] **Monotonic constraints** — `HistGradientBoosting` accepts `monotonic_cst`: a worse grid slot should never improve the predicted finish, worse quali form never help. Cheap to try against the current unconstrained fits.

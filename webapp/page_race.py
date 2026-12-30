@@ -214,9 +214,11 @@ if mode == "post":
 if result["retirement_odds"]:
     st.subheader("Chances")
     chance_lane = "direct" if mode == "prequali" else "blended"
+    similar = "similar form" if mode == "prequali" else "a similar grid, qualifying gap and form"
     st.caption(f"From {retirements.DRAWS:,} simulated races ({chance_lane} model), in each of which "
-               "any car can retire. **Likely finish** covers the middle 80% of them. In backtests the "
-               "favorite won more often than the chance shown here.")
+               "any car can retire. **Likely finish** covers the middle 80% of them. "
+               f"Win chances come from who won earlier races from {similar}, so the "
+               "likeliest winner isn't always the driver predicted first.")
     chance_rows = (gain if mode == "prequali" else blend).sort_values("pred_pos")
     chances = pd.DataFrame({
         "Predicted": chance_rows["pred_pos"].astype(int),

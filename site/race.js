@@ -87,7 +87,7 @@ function chancesSection(race, lane) {
     ], race.drivers, (d) => [h("th", { scope: "row" }, driverTag(race, d.driver)), td(d.team)], 2),
     h("p", { class: "quiet", style: { marginTop: ".5rem" } },
       "The odds of retiring come from how often cars, and those of each team, have retired lately, and from the starting place. "
-      + "In past seasons the favorite won more often than the chance shown here."));
+      + `Win chances come from who won earlier races from ${race.mode === "prequali" ? "similar form" : "a similar grid, qualifying gap and form"}, so the likeliest winner isn't always the driver predicted first.`));
 }
 
 function record(race, lane, compare) {
