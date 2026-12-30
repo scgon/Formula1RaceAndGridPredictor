@@ -1,7 +1,7 @@
 // The championship page: the projected final standings, and how early past champions were called.
 import { asphalt, byPosition, callChart, color, compared, footer, h, build, importance, linkSwitch, modelState, modelSwitch,
-  MOST_PODIUM, nameTag, openIndex, percent, place, plural, podiumBars, podiumPoints, POINTS, pointsChart, rulesLink, scoreTable, show,
-  sortableTable, start, table, td, th, tooEarly, topThree, total } from "./common.js";
+  nameTag, openIndex, percent, place, plural, scoreTable, show,
+  sortableTable, start, table, td, th, tooEarly, topThree } from "./common.js";
 
 const MODELS = {
   blend: { name: "Blended", about: "Averages the totals projected by the other two models." },
@@ -44,7 +44,6 @@ function titlePicks(data, lane, entry) {
     && [...data.entrants].sort((a, b) => b.final_points - a.final_points).slice(0, 3).map((d) => d.name);
   return topThree({
     title: "Final top three", heads: ["Champion", "2nd", "3rd"], actual: known || null, tag: (name) => nameTag(name, entry(name)),
-    score: podiumPoints,
     picks: data.lanes.map((m) => ({ name: MODELS[m].name, chosen: m === lane,
       codes: byPosition(data.entrants, m).slice(0, 3).map((d) => d.name) })),
     note: { title: "In the top three, wrong place", key: "✓ right place, ~ in the top three in another place" },
@@ -75,8 +74,6 @@ function record(data, lane, state, entry) {
     section.append(h("p", null, "There aren't enough complete seasons yet to score the models."));
     return section;
   }
-  const scores = Object.fromEntries(Object.entries(summary).map(([m, values]) =>
-    [m, { ...values, points: total(rounds, (r) => r[`${m}_points`]) / rounds.length }]));
   const name = MODELS[lane].name;
   const readout = h("p", { class: "readout" }, "Point at or tap a dot to read who was called.");
   return build(section, null, [
@@ -84,15 +81,14 @@ function record(data, lane, state, entry) {
       + "the models projected the final table having learned only from earlier seasons. "
       + "Current pace is the bar to beat."),
     settled(data) && modelSwitch(MODELS, data.lanes, state, false),
-    scoreTable(scores, MODELS, lane, [
+    scoreTable(summary, MODELS, lane, [
       ["Average miss", (m) => m.mae, (v) => `${v.toFixed(1)} points`, Math.min],
       ["Champion right", (m) => m.champion_hit_rate, percent, Math.max],
       ["Top three right", (m) => m.podium_hit_rate, percent, Math.max],
-      ["Top three points", (m) => m.points, (v) => v.toFixed(1), Math.max],
       ["Order match", (m) => m.rank_correlation, (v) => v.toFixed(2), Math.max],
     ]),
     h("p", { class: "quiet", style: { marginTop: ".5rem" } },
-      "Top three points: the average of a projection, explained below. Order match: 1 means the whole order was right, 0 means no better than chance."),
+      "Order match: 1 means the whole order was right, 0 means no better than chance."),
     h("h3", { style: { marginTop: "2rem" } }, `When the ${lane === "baseline" ? "current pace" : `${name.toLowerCase()} model`} had the champion right`),
     callChart({ readout,
       label: `Champion calls after each round of ${plural(seasons.length, "season")}. The table below sums them up.`,
@@ -110,29 +106,6 @@ function record(data, lane, state, entry) {
         td(m.first_correct_round === null ? "never" : `round ${m.first_correct_round}`, true),
         td(m.mae.toFixed(1), true), td(season.lanes.baseline.mae.toFixed(1), true));
     }))]);
-}
-
-/** The podium rules on the final top three, averaged over each past season's
-    projections. */
-function topThreeSection(data, lane, compare) {
-  const { rounds, seasons } = data.backtest;
-  if (!rounds.length) return null;
-  const mean = (list, key) => total(list, (r) => r[key]) / list.length;
-  const rows = seasons.map(({ season }) => {
-    const own = rounds.filter((r) => r.season === season);
-    return { season, ...Object.fromEntries(data.lanes.flatMap((m) => [`${m}_points`, `${m}_podium`]).map((key) => [key, mean(own, key)])) };
-  });
-  const who = (m) => (m === "baseline" ? "current pace" : `the ${MODELS[m].name.toLowerCase()} model`);
-  const shown = compare?.map((m) => m.key) ?? [lane];
-  const kind = data.championship === "drivers" ? "driver" : "team";
-  return h("section", null, h("h2", null, "Top three points"),
-    h("p", null, `The podium rules, applied to the final standings: ${POINTS.exact} points for a ${kind} projected in the right place of the top three, `
-      + `${POINTS.misplaced} for one that ends in another place of it. Over the past seasons ${who(lane)} averaged `
-      + `${mean(rounds, `${lane}_points`).toFixed(1)} of ${MOST_PODIUM} points a projection. `, rulesLink(), "."),
-    pointsChart({ rounds: rows, bars: podiumBars(lane, compare), most: MOST_PODIUM, tick: (r) => r.season, axis: "Season",
-      readout: h("p", { class: "readout" }, "Point at or tap a season to read its points."),
-      label: `Average top three points per projection in each past season, out of ${MOST_PODIUM}.`,
-      describe: (r) => `${r.season}: ${shown.map((m) => `${who(m)} ${r[`${m}_points`].toFixed(1)} points`).join(", ")} a projection.` }));
 }
 
 start(async () => {
@@ -163,7 +136,6 @@ start(async () => {
         !post && h("aside", null, titlePicks(data, lane, entry)))),
       h("section", null, h("h2", null, post ? "Final standings" : "Standings and projections"), pointsTable(data, lane)),
       record(data, lane, state, entry),
-      topThreeSection(data, lane, compared(MODELS, data.lanes, state)),
       importance(Object.fromEntries(Object.entries(data.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
         "How many points worse the projections get when one piece of information is scrambled. "
         + "The blended model uses both lists.", 1),
