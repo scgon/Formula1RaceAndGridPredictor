@@ -118,6 +118,7 @@ records = result["records"]
 pred = result["pred"]
 imp = result["imp"]
 spec = predict_extras.TARGETS[result["milestone"]]
+n_picks = predict_extras.pick_count(result["milestone"])
 colors = wc.team_colors(used_year)
 driver_team = wc.team_by_driver(features)  # driver -> team, latest row wins
 
@@ -198,16 +199,20 @@ else:
     st.dataframe(styled, width="stretch", hide_index=True)
 
     p1, p2 = st.columns(2)
-    proba = float(table.iloc[0]["probability"])
+    # the podium model names three drivers, every other one a single driver
+    chances = " / ".join(f"{p:.0%}" for p in table["probability"].head(n_picks))
     p1.success(f"**Predicted {spec['label'].lower()}: "
-               f"{wc.driver_md(pred['top1'], driver_team, colors)}** ({proba:.0%})")
-    p2.info(f"**Baseline pick** ({spec['baseline_note']}): "
-            f"{wc.driver_md(pred['baseline'], driver_team, colors)}")
+               f"{wc.drivers_md(pred['picks'], driver_team, colors, sep=' / ')}** ({chances})")
+    p2.info(f"**Baseline pick{'s' if n_picks > 1 else ''}** ({spec['baseline_note']}): "
+            f"{wc.drivers_md(pred['baseline'], driver_team, colors, sep=' / ')}")
     if pred["actual"]:
-        verdict = "hit" if pred["top1"] in pred["actual"] else "miss"
-        icon = ":material/check_circle:" if verdict == "hit" else ":material/cancel:"
-        st.info(f"**Actual: {wc.drivers_md(pred['actual'], driver_team, colors, sep=' / ')}** "
-                f"— the model's call was a **{verdict}** {icon}")
+        if n_picks > 1:
+            verdict = (f"the model got **{round(n_picks * pred['hit'])} of {n_picks}** right and the baseline "
+                       f"**{sum(d in pred['actual'] for d in pred['baseline'])}**")
+        else:
+            verdict = ("the model's call was a **hit** :material/check_circle:" if pred["hit"]
+                       else "the model's call was a **miss** :material/cancel:")
+        st.info(f"**Actual: {wc.drivers_md(pred['actual'], driver_team, colors, sep=' / ')}** — {verdict}")
     elif mode == "post" or result["milestone"] in ("pole", "champion"):
         st.caption("Actual: not known yet.")
 
@@ -226,7 +231,7 @@ if result["milestone"] == "champion":
                "the pick evolves only as the standings do.")
 else:
     st.caption("Each round predicted using only the rounds before it — the selected model's "
-               "top pick against its naive baseline.")
+               f"top {'three picks' if n_picks > 1 else 'pick'} against its naive baseline.")
     early_note = wc.early_rounds_note(records, used_year)
     if early_note:
         st.caption(early_note)
@@ -244,14 +249,15 @@ else:
     scored = int(bt["hit"].notna().sum())
 
     metric_cols = st.columns(4, border=True)
+    # for the podium the rates are the share of the three picks on it
     metric_cols[0].metric(
-        "Model top-1 hit rate",
+        "Model podium drivers right" if n_picks > 1 else "Model top-1 hit rate",
         f"{100 * model_rate:.0f}%" if pd.notna(model_rate) else "–",
         (f"{100 * (model_rate - base_rate):+.0f} pts vs baseline"
          if pd.notna(model_rate) and pd.notna(base_rate) else None))
-    metric_cols[1].metric("Baseline hit rate",
+    metric_cols[1].metric("Baseline podium drivers right" if n_picks > 1 else "Baseline hit rate",
                           f"{100 * base_rate:.0f}%" if pd.notna(base_rate) else "–")
-    metric_cols[2].metric("Model top-3 hit rate",
+    metric_cols[2].metric("Model at least one right" if n_picks > 1 else "Model top-3 hit rate",
                           f"{100 * top3_rate:.0f}%" if pd.notna(top3_rate) else "–")
     metric_cols[3].metric("Rounds scored", scored,
                           help="Rounds the milestone exists in (a race with no retirement "
@@ -273,25 +279,32 @@ else:
                    "single round of data (~20 rows) — too little to learn from, so treat "
                    "those rounds' hit flags with caution.")
 
-    st.markdown("**Cumulative hits by round — model vs baseline**")
-    cumulative = bt.set_index("round")[["hit", "base"]].fillna(0).cumsum()
+    hits = "podium drivers right" if n_picks > 1 else "hits"
+    st.markdown(f"**Cumulative {hits} by round — model vs baseline**")
+    cumulative = (n_picks * bt.set_index("round")[["hit", "base"]].fillna(0)).cumsum()
     cumulative.columns = ["Model", "Baseline"]
-    st.line_chart(cumulative, x_label="Round", y_label="Cumulative hits")
+    st.line_chart(cumulative, x_label="Round", y_label=f"Cumulative {hits}")
 
     st.markdown("**Model confidence by round**")
     confidence = bt.set_index("round")[["pick_proba", "actual_proba"]]
-    confidence.columns = ["probability of the model's pick",
-                          "probability assigned to the actual driver"]
+    confidence.columns = (["average probability of the model's picks",
+                           "average probability assigned to the actual podium"] if n_picks > 1 else
+                          ["probability of the model's pick",
+                           "probability assigned to the actual driver"])
     st.line_chart(confidence, x_label="Round", y_label="Model probability")
 
     # --- per-round picks table ----------------------------------------------
     st.subheader("Picks by round")
-    picks = bt[["round", "event", "top1", "baseline", "actual", "hit"]].copy()
+    picks = bt[["round", "event", "picks", "baseline", "actual", "hit"]].copy()
     picks.columns = ["Round", "Event", "Model pick", "Baseline pick", "Actual", "Hit"]
     picks["Round"] = picks["Round"].astype("Int64")
     picks["Actual"] = picks["Actual"].fillna(
         "no retirement" if result["milestone"] == "first_dnf" else "—")
-    picks["Hit"] = picks["Hit"].map({1.0: "hit", 0.0: "–"}).fillna("–")
+    if n_picks > 1:
+        picks["Hit"] = [f"{round(n_picks * hit)} of {n_picks}" if pd.notna(hit) else "–"
+                        for hit in picks["Hit"]]
+    else:
+        picks["Hit"] = picks["Hit"].map({1.0: "hit", 0.0: "–"}).fillna("–")
 
     css_frame = pd.DataFrame("", index=picks.index, columns=picks.columns)
     for i, row in picks.iterrows():
@@ -305,13 +318,18 @@ else:
                 driver_team.get(row["Actual"], ""), colors, bold=True)
     styled = picks.style.apply(lambda _: css_frame, axis=None)
     st.dataframe(styled, width="stretch", hide_index=True)
-    st.caption("Driver names are colored by team; model picks that matched the actual "
+    st.caption("Picks are listed best chance first, the baseline's in qualifying order and the "
+               "actual podium by name. Hit counts the model's picks that finished on it."
+               if n_picks > 1 else
+               "Driver names are colored by team; model picks that matched the actual "
                "milestone are in bold.")
 
     # --- milestone points table ----------------------------------------------
     st.subheader("Milestone points")
-    st.caption(f"+{common.CALL_POINTS} when the model's top pick achieved the milestone, 0 otherwise. "
-               f"Maximum {common.CALL_POINTS} points per round.")
+    st.caption((f"{common.CALL_POINTS} points shared equally between the model's three picks, earned by "
+                "each one that finished on the podium. " if n_picks > 1 else
+                f"+{common.CALL_POINTS} when the model's top pick achieved the milestone, 0 otherwise. ")
+               + f"Maximum {common.CALL_POINTS} points per round.")
 
     pts = bt[["round", "event", "hit"]].copy()
     pts["points"] = pts["hit"] * common.CALL_POINTS
@@ -323,7 +341,7 @@ else:
         {"Round": pd.NA, "Event": "Average per round", "Model": pts["Model"].mean()},
     ])
     pts = pd.concat([pts, summary], ignore_index=True)
-    points_fmt = lambda v: "" if pd.isna(v) else f"{v:g}"
+    points_fmt = lambda v: "" if pd.isna(v) else f"{round(v, 1) if n_picks > 1 else v:g}"
     styled = (pts.style
               .format({"Round": "{:.0f}", "Model": points_fmt}, na_rep="")
               .apply(wc.bold_row_style, subset=pd.IndexSlice[len(pts) - 2:, :]))

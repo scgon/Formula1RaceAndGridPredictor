@@ -121,8 +121,8 @@ function milestoneSection(calls) {
   if (!rows.length) return null;
   const mark = (v, other) => (v > other ? h("strong", { class: "best" }, percent(v)) : percent(v));
   return h("section", null, h("h2", null, "Milestones"),
-    h("p", null, "Each milestone model picks one driver. Its rule of thumb picks one too, from the season so far. "
-      + "Purple marks whichever was right more often."),
+    h("p", null, "Each milestone model picks one driver, and its rule of thumb picks one too. For the podium both pick three, "
+      + "and the table shows the share of them that finished on it. Purple marks whichever was right more often."),
     table([th("Milestone"), th("Rounds", true), th("Model right", true), th("Rule right", true), th("Rule of thumb")],
       rows.map(({ data, rounds, model, rule }) => h("tr", null,
         h("th", { scope: "row" }, h("a", { href: `milestones.html?milestone=${data.milestone}` }, MILESTONES[data.milestone] ?? data.label)),

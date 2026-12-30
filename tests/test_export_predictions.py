@@ -300,12 +300,19 @@ def test_extras_export(full_season, tmp_path):
         assert payload["round"] == (6 if milestone.startswith("sprint_") else ROUNDS)
         assert payload["milestone"] == milestone
         assert [d["rank"] for d in payload["drivers"]] == list(range(1, 11))
-        assert payload["pick"] == payload["drivers"][0]["driver"]
+        count = predict_extras.pick_count(milestone)
+        assert payload["picks"] == [d["driver"] for d in payload["drivers"][:count]]
+        assert len(payload["baseline_picks"]) == count
     exported = {m: [r["round"] for r in index["races"] if r["milestone"] == m] for m in predict_extras.TARGETS}
     assert exported["sprint_pole"] == [4, 6]  # sprint weekends only, the first has none before it
     assert exported["winner"] == list(range(2, ROUNDS + 1))
     podium = _strict_load(tmp_path / "extras" / index["latest"]["podium"])
     assert len(podium["actual"]) == 3
+    # both sides of the podium are the share of three picks that was right
+    for r in podium["backtest"]["rounds"]:
+        actual = r["actual"].split(" / ")
+        for field, picks in (("hit", "picks"), ("base", "baseline")):
+            assert r[field] == pytest.approx(sum(d in actual for d in r[picks].split(" / ")) / 3, abs=1e-3)
     assert _strict_load(tmp_path / "extras" / index["latest"]["champion"])["actual"] is None
 
 

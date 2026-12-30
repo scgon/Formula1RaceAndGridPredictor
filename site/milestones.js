@@ -6,7 +6,7 @@ import { asphalt, callChart, callPointsChart, color, driverTag, earlyRounds, foo
 const MILESTONES = {
   pole: { name: "Pole position", rule: "the best average qualifier this season", points: "alt" },
   winner: { name: "Race winner", rule: "the driver starting from pole" },
-  podium: { name: "Podium finish", rule: "the driver starting from pole" },
+  podium: { name: "Podium finish", rule: "the top three in qualifying" },
   fastest_lap: { name: "Fastest lap", rule: "the driver with the most fastest laps this season", points: "alt4" },
   first_dnf: { name: "First retirement", rule: "the driver with the most retirements this season", points: "alt3" },
   sprint_pole: { name: "Sprint pole", rule: "the best sprint qualifier so far" },
@@ -24,10 +24,13 @@ const chance = (p) => (p > 0 && p < 0.001 ? "<0.1%" : `${(100 * p).toFixed(p < 0
 const link = (key, { query, season }) => `?${new URLSearchParams({ milestone: key,
   ...(query.has("race") ? { race: query.get("race") } : season) })}`;
 const callPoints = (r) => (r?.hit === 1 ? POINTS.call : 0);
-const right = (data) => data.actual?.includes(data.pick);
+/** Drivers side by side, a tick on each who achieved the milestone. */
+const tags = (data, codes, actual) => codes.map((code, i) => [i > 0 && ", ", driverTag(data, code),
+  actual?.includes(code) && h("span", { class: "right" }, " ✓")]).flat();
+const split = (codes) => codes?.split(" / ") ?? []; // the track record joins several drivers
 
 function outcome(data) {
-  if (data.actual) return data.actual.map((code, i) => [i > 0 && ", ", driverTag(data, code)]).flat();
+  if (data.actual) return tags(data, data.actual);
   if (data.mode !== "post") return "to come";
   return data.milestone === "first_dnf" ? "nobody retired" : "not decided yet";
 }
@@ -47,14 +50,15 @@ async function overview(files) {
         return h("tr", null,
           h("th", { scope: "row" }, h("a", { href: link(data.milestone, files) }, MILESTONES[data.milestone].name)),
           td(data.event.replace(/ Grand Prix$/, "")),
-          td([driverTag(data, data.pick), right(data) && h("span", { class: "right" }, " ✓")]),
-          td(chance(data.drivers[0].probability), true), td(outcome(data)),
+          td(tags(data, data.picks, data.actual)),
+          td(data.picks.map((_, i) => chance(data.drivers[i].probability)).join(", "), true), td(outcome(data)),
           td(summary?.rounds_scored ? percent(summary.hit_rate) : "–", true),
           td(summary?.rounds_scored ? percent(summary.baseline_hit_rate) : "–", true),
           td(MILESTONES[data.milestone].points && summary?.rounds_scored ? total(data.backtest.rounds, callPoints) : "–", true));
       })),
     h("p", { class: "quiet", style: { marginTop: ".75rem" } },
       "Right so far: how often the model's pick came true this season, each time knowing only the earlier rounds. "
+      + "The podium has three picks on both sides, so there it is the share of them that finished on it. "
       + "Simple rule: how often an obvious guess, such as the driver on pole, would have been right. "
       + "Points: only the pole, fastest lap, first retirement and sprint winner earn them.")),
     pointsByRound(all),
@@ -111,12 +115,11 @@ function chances(data) {
 
 function verdict(data) {
   const { rule, points } = MILESTONES[data.milestone];
-  const earned = (code) => points && data.actual && td(callPoints({ hit: Number(data.actual.includes(code)) }), true);
+  const earned = ([code]) => points && data.actual && td(callPoints({ hit: Number(data.actual.includes(code)) }), true);
   return h("div", null, h("h2", null, "The call"),
-    table([th(""), th("Driver"), points && data.actual && th("Points", true)], [
-      h("tr", null, h("th", { scope: "row" }, "Model"), td([driverTag(data, data.pick), right(data) && h("span", { class: "right" }, " ✓")]), earned(data.pick)),
-      h("tr", null, h("th", { scope: "row" }, "Simple rule"), td(data.baseline_pick ? [driverTag(data, data.baseline_pick),
-        data.actual?.includes(data.baseline_pick) && h("span", { class: "right" }, " ✓")] : "–"), earned(data.baseline_pick)),
+    table([th(""), th(data.picks.length > 1 ? "Drivers" : "Driver"), points && data.actual && th("Points", true)], [
+      h("tr", null, h("th", { scope: "row" }, "Model"), td(tags(data, data.picks, data.actual)), earned(data.picks)),
+      h("tr", null, h("th", { scope: "row" }, "Simple rule"), td(tags(data, data.baseline_picks, data.actual)), earned(data.baseline_picks)),
       h("tr", null, h("th", { scope: "row" }, "Result"), td(outcome(data)), points && data.actual && td(""))]),
     h("p", { class: "quiet", style: { marginTop: ".5rem" } }, `The simple rule picks ${rule}.`));
 }
@@ -130,18 +133,27 @@ function record(data) {
   }
   const { points } = MILESTONES[data.milestone];
   const scored = summary.rounds_scored;
-  const count = (rate) => `${Math.round(rate * scored)} of ${scored}`;
+  const several = data.picks.length > 1; // the podium: hit and base are the share of three picks that was right
+  const count = (rate, of = scored) => `${Math.round(rate * of)} of ${of}`;
   const readout = h("p", { class: "readout" }, "Point at or tap a dot to read the call.");
   const early = earlyRounds(data, rounds, "rounds").trim();
   const given = rounds.filter((r) => r.hit !== null && r.pick_proba !== null).map((r) => r.pick_proba);
   const average = given.reduce((sum, p) => sum + p, 0) / given.length;
-  const calls = (field, name) => rounds.map((r) => ({ round: r.round, right: r[field] === null ? null : r[field] === 1,
-    text: `Round ${r.round}, ${r.event}: ${name} picked ${r[field === "hit" ? "top1" : "baseline"] ?? "nobody"}`
-      + `${r.actual ? `, result ${r.actual.replaceAll(" / ", ", ")}` : ""}.` }));
+  // the nth pick of each round: one row of dots per pick
+  const calls = (field, name, nth) => rounds.map((r) => {
+    const code = split(r[field])[nth];
+    return { round: r.round, right: r.hit === null ? null : split(r.actual).includes(code),
+      text: `Round ${r.round}, ${r.event}: ${name} ${code ?? "nobody"}${r.actual ? `, result ${split(r.actual).join(", ")}` : ""}.` };
+  });
+  const ordinals = ["1st", "2nd", "3rd"].slice(0, data.picks.length);
   return build(section, null, [
     scored
-      ? h("p", null, `The model picked right in ${count(summary.hit_rate)} rounds, and the simple rule in ${count(summary.baseline_hit_rate)}. `
-        + `${data.milestone === "podium" ? "One of its three favourites was on the podium" : "The right driver was among its three favourites"} in ${count(summary.top3_hit_rate)}.`)
+      ? h("p", null, several
+        ? `The model got ${count(summary.hit_rate, data.picks.length * scored)} podium drivers right, and the simple rule `
+          + `${count(summary.baseline_hit_rate, data.picks.length * scored)}. `
+          + `At least one of the model's three was on the podium in ${count(summary.top3_hit_rate)} rounds.`
+        : `The model picked right in ${count(summary.hit_rate)} rounds, and the simple rule in ${count(summary.baseline_hit_rate)}. `
+          + `The right driver was among its three favourites in ${count(summary.top3_hit_rate)}.`)
       : h("p", null, "None of this season's calls can be scored until the title is decided."),
     early && h("p", { class: "quiet" }, early),
     // one title makes one outcome, and a few rounds prove nothing
@@ -150,14 +162,18 @@ function record(data) {
       + `${average > summary.hit_rate ? "too confident" : "too cautious"}.`),
     scored > 0 && scored < 6 && h("p", { class: "quiet" }, "That is too few rounds to judge the model by."),
     callChart({ readout, label: "Right and wrong calls by round. The round by round table has the same information.",
-      rows: [{ name: "Model", calls: calls("hit", "the model") }, { name: "Simple rule", calls: calls("base", "the simple rule") }] }),
+      rows: several
+        ? [...ordinals.map((nth, i) => ({ name: `Model's ${nth}`, calls: calls("picks", `the model's ${nth} choice was`, i) })),
+          ...ordinals.map((nth, i) => ({ name: `Qualified ${nth}`, calls: calls("baseline", `${nth} in qualifying was`, i) }))]
+        : [{ name: "Model", calls: calls("picks", "the model picked", 0) },
+          { name: "Simple rule", calls: calls("baseline", "the simple rule picked", 0) }] }),
     h("details", null, h("summary", null, "Round by round"),
-      table([th("Round", true), th("Race"), th("Model"), th("Chance given", true), th("Simple rule"), th("Result"), points && th("Points", true)],
+      table([th("Round", true), th("Race"), th("Model"), th(several ? "Average chance" : "Chance given", true), th("Simple rule"), th("Result"), points && th("Points", true)],
         rounds.map((r) => h("tr", null, td(r.round, true), td(r.event),
-          td([r.top1 ? driverTag(data, r.top1) : "–", r.hit === 1 && h("span", { class: "right" }, " ✓")]),
+          td(r.picks ? tags(data, split(r.picks), split(r.actual)) : "–"),
           td(r.pick_proba === null ? "–" : chance(r.pick_proba), true),
-          td([r.baseline ? driverTag(data, r.baseline) : "–", r.base === 1 && h("span", { class: "right" }, " ✓")]),
-          td(r.actual ? r.actual.split(" / ").map((code, i) => [i > 0 && ", ", driverTag(data, code)]).flat() : "–"),
+          td(r.baseline ? tags(data, split(r.baseline), split(r.actual)) : "–"),
+          td(r.actual ? tags(data, split(r.actual)) : "–"),
           points && td(r.hit === null ? "–" : callPoints(r), true)))))]);
 }
 
