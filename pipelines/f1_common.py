@@ -836,13 +836,17 @@ def collect_season(year: int, schedule: pd.DataFrame, *, filename: str,
 
 
 def make_model(categorical_features: Sequence[int], profile: str = "fast",
-              tuned_params: dict[str, int | float] | None = None) -> HistGradientBoostingRegressor:
+              tuned_params: dict[str, int | float] | None = None,
+              monotonic: Sequence[int] | None = None) -> HistGradientBoostingRegressor:
     """HistGradientBoostingRegressor for the given profile.
 
     fast      — FAST_PARAMS, the project's fixed hyperparameters (quick).
     optimized — the hyperparameters returned by tune_hyperparameters for this
                 training set; falls back to FAST_PARAMS when tuned_params is
                 None (too little data to tune on).
+
+    monotonic  one direction per column (see one_way); None leaves the model
+               free.
     """
     if profile not in MODEL_PROFILES:
         raise ValueError(f"unknown model profile: {profile!r}")
@@ -853,8 +857,21 @@ def make_model(categorical_features: Sequence[int], profile: str = "fast",
     return HistGradientBoostingRegressor(
         categorical_features=categorical_features,
         random_state=MODEL_RANDOM_STATE,
+        monotonic_cst=monotonic,
         **params,
     )
+
+
+def one_way(names: Sequence[str], rules: Mapping[str, int]) -> list[int] | None:
+    """The monotonic constraints of a training matrix with the columns
+    `names`: 1 where the prediction may only rise with the column, -1 where it
+    may only fall, 0 where it is free. None when no column has a rule.
+
+    A strong hint, not a guarantee: after growing a tree for the absolute
+    error, scikit-learn moves its leaves to the median of their residuals
+    without looking at the constraints again."""
+    directions = [rules.get(name, 0) for name in names]
+    return directions if any(directions) else None
 
 
 def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
@@ -863,7 +880,8 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
                          random_state: int = TUNE_RANDOM_STATE,
                          max_splits: int | None = None,
                          max_train_rounds: int | None = None,
-                         sample_weight: ArrayLike | None = None) -> dict[str, int | float] | None:
+                         sample_weight: ArrayLike | None = None,
+                         monotonic: Sequence[int] | None = None) -> dict[str, int | float] | None:
     """Search TUNED_SEARCH_SPACE for the combination with the lowest
     cross-validated MAE on one model's training set.
 
@@ -886,7 +904,8 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
     `sample_weight` (the recency decay of the final fit, sliced per fold)
     weights each fold's training rows the same way the final fit weights
     them; the pooled validation error itself stays unweighted so it keeps
-    matching the metric the backtest reports.
+    matching the metric the backtest reports. `monotonic` (the final fit's
+    constraints) holds for every candidate.
 
     Returns the winning parameter dict, or None when the training set
     covers fewer than two rounds (nothing to cross-validate) or no
@@ -944,6 +963,7 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
                 categorical_features=categorical_features,
                 random_state=random_state,
                 loss="absolute_error",
+                monotonic_cst=monotonic,
                 **dict(zip(keys, combo)),
             )
             if w_train is None:
@@ -1022,12 +1042,13 @@ def apply_model_cache(args):
 
 def _model_cache_key(tag, X, target, rounds, profile, categorical,
                      tune_max_splits=None, tune_max_train_rounds=None,
-                     sample_weight=None):
+                     sample_weight=None, monotonic=None):
     """sha256 over everything that determines the fitted model: the exact
     bytes of the arrays it is fit on, the tag naming the pipeline lane, the
     profile, the categorical column indices, the
     hyperparameter sources, the optional per-call tuner window bounds and
-    recency sample weights, and the sklearn version."""
+    recency sample weights, the monotonic constraints if any, and the
+    sklearn version."""
     import sklearn
     h = hashlib.sha256()
     h.update(f"sklearn={sklearn.__version__}".encode())
@@ -1045,6 +1066,8 @@ def _model_cache_key(tag, X, target, rounds, profile, categorical,
     if sample_weight is not None:
         h.update(b"|sample_weight=")
         h.update(np.ascontiguousarray(np.asarray(sample_weight, dtype=float)).tobytes())
+    if monotonic is not None:
+        h.update(f"|monotonic={list(monotonic)}".encode())
     for array in (X, target, rounds):
         h.update(b"|")
         h.update(np.ascontiguousarray(np.asarray(array)).tobytes())
@@ -1102,7 +1125,7 @@ def _prune_model_cache():
 def train_or_load(tag, X, target, rounds, *, profile="fast",
                   categorical_features=None,
                   tune_max_splits=None, tune_max_train_rounds=None,
-                  sample_weight=None):
+                  sample_weight=None, monotonic=None):
     """Fit one model — or reuse the identical model fitted by a previous
     run. The single choke point every pipeline fit goes through: the only
     place models are tuned, created and fitted. Returns
@@ -1133,12 +1156,15 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
     sample_weight  optional per-row fit weights (the pipelines pass the
                recency_sample_weights decay); part of the key when set, and
                handed to the tuner so its folds train like the final fit
+    monotonic  optional direction per column of X (see one_way), for the
+               tuner's fits and the final one; part of the key when set
     """
     if profile not in MODEL_PROFILES:
         raise ValueError(f"unknown model profile: {profile!r}")
     categorical = list(categorical_features) if categorical_features else []
     key = _model_cache_key(tag, X, target, rounds, profile, categorical,
-                           tune_max_splits, tune_max_train_rounds, sample_weight)
+                           tune_max_splits, tune_max_train_rounds, sample_weight,
+                           monotonic)
     entry = _load_cached_model(key)
     if entry is not None:
         vprint(2, f"  model cache: reusing fitted {tag} model")
@@ -1148,8 +1174,8 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
         tuned = tune_hyperparameters(X, target, rounds, categorical_features=categorical or None,
                                      max_splits=tune_max_splits,
                                      max_train_rounds=tune_max_train_rounds,
-                                     sample_weight=sample_weight)
-    model = make_model(categorical, profile, tuned)
+                                     sample_weight=sample_weight, monotonic=monotonic)
+    model = make_model(categorical, profile, tuned, monotonic)
     if sample_weight is None:
         model.fit(X, target)
     else:

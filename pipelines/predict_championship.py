@@ -263,13 +263,33 @@ def _season_points(data, year):
     return df
 
 
+def _add_absentees(d):
+    """Add a row for every round a driver missed after their first one, with
+    their state carried over unchanged. Points stay in the standings whether
+    or not a driver races: without these rows Hamilton, champion of 2020,
+    was missing from the forecast after round 16, which he sat out."""
+    events = d.groupby("round")["event"].first()
+    grid = pd.MultiIndex.from_tuples(
+        [(driver, rnd) for driver, first in d.groupby("driver")["round"].min().items()
+         for rnd in events.index if rnd >= first], names=["driver", "round"])
+    raced = pd.MultiIndex.from_frame(d[["driver", "round"]])
+    full = d.set_index(["driver", "round"]).reindex(grid).reset_index()
+    absent = ~grid.isin(raced)
+    carried = full.groupby("driver", sort=False).ffill()
+    full.loc[absent, carried.columns] = carried[absent]
+    full.loc[absent, "round_points"] = 0.0
+    full["event"] = full["round"].map(events)
+    return full.astype(d.dtypes)
+
+
 def _driver_snapshots(df, year, rounds_total):
     """One row per (driver, round): the state of the championship AFTER that
     round completed — points so far, scoring rates, standings position, form
     and reliability stats, all inclusive of the round itself (a snapshot at
     the last completed round is exactly the live forecasting task). Driver
     history is keyed on the three-letter code: a mid-season substitution
-    starts its own history instead of inheriting the seat's."""
+    starts its own history instead of inheriting the seat's. A driver who
+    misses a round keeps their place in the standings (see _add_absentees)."""
     d = df.sort_values(["driver", "round"]).copy()
     by_driver = d.groupby("driver", sort=False)
     d["rounds_done"] = by_driver.cumcount() + 1
@@ -291,12 +311,6 @@ def _driver_snapshots(df, year, rounds_total):
     d["dnf_count"] = d.groupby("driver", sort=False)["dnf"].cumsum()
     d["points_per_round"] = d["points_so_far"] / d["rounds_done"]
     d["dnf_rate"] = d["dnf_count"] / d["rounds_done"]
-    d["rounds_remaining"] = rounds_total - d["round"]
-    # the naive run-rate projection as an explicit feature: trees cannot
-    # multiply, so handing them the product lets the models learn corrections
-    # to the baseline instead of re-deriving it from the components (and
-    # losing to it late in the season, where the run-rate is near-exact)
-    d["points_rate_projection"] = d["points_per_round"] * d["rounds_remaining"]
     # rolling teammate head-to-head, inclusive of the round itself (like
     # every snapshot feature): the margin against whoever shared the garage
     # that round (positive = ahead), averaged over the season so far
@@ -306,6 +320,13 @@ def _driver_snapshots(df, year, rounds_total):
         lambda s: s.expanding(min_periods=1).mean())
     d["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
         lambda s: s.expanding(min_periods=1).mean())
+    d = _add_absentees(d)
+    d["rounds_remaining"] = rounds_total - d["round"]
+    # the naive run-rate projection as an explicit feature: trees cannot
+    # multiply, so handing them the product lets the models learn corrections
+    # to the baseline instead of re-deriving it from the components (and
+    # losing to it late in the season, where the run-rate is near-exact)
+    d["points_rate_projection"] = d["points_per_round"] * d["rounds_remaining"]
     d["circuit_type_id"] = d["event"].map(common.circuit_type_id)
 
     team_rounds = _team_rounds(df)

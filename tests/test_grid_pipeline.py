@@ -205,3 +205,23 @@ def test_backtest_records_carry_blend_fields():
         assert "blend_mae" in rec
         assert "anchor_mae" not in rec and "direct_mae" not in rec
         assert rec["persistence_mae"] >= 0  # the shared baseline stays
+
+
+# --- one-way rules ------------------------------------------------------------
+
+def test_every_feature_has_a_direction_or_is_free_on_purpose():
+    free = {"fp_laps", "fp3_laps", "sprint_gain", "rounds_before", "circuit_type_id", "team_id"}
+    for rules in predict_grid.ONE_WAY.values():
+        assert set(predict_grid.FEATURES) - set(rules) == free
+        assert set(rules) <= set(predict_grid.FEATURES)
+        assert set(rules.values()) == {1, -1}
+
+
+@pytest.mark.parametrize("mode, last", [("anchor", -1), ("direct", 1)])
+def test_train_model_applies_the_rules_to_the_columns_it_uses(mode, last):
+    model, _, used, _ = predict_grid.train_model(_features_frame(rounds=4), 4, mode=mode)
+    directions = dict(zip(used, model.monotonic_cst, strict=True))
+    assert directions["quali_pos_last"] == last
+    assert directions["fp_best_delta"] == directions["quali_form_season"] == 1
+    assert directions["team_points_before"] == -1
+    assert directions["team_id"] == directions["fp_laps"] == 0

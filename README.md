@@ -310,6 +310,7 @@ Key behavior:
 - Uses anchor vs direct models
 - A third **blended** prediction — the element-wise mean of both models' projected scores, re-ranked — is computed whenever both models train (no fit of its own); `--models blend` reports it alone
 - Base comparison is last-quali persistence
+- Each input may push a prediction one way only (monotonic constraints): a slower practice lap or worse form can't be learned as an advantage
 - Uses FP1/FP2 pace as the core set, with FP3 and sprint-race results included when available
 - Supports regular pre-quali predictions even though some features are still NaN before those sessions occur
 
@@ -607,7 +608,7 @@ The project includes a `TODO.md` with the active backlog, including ideas such a
 - rookie / driver-change handling (done: driver history keyed on three-letter code; rounds-before experience feature)
 - circuit-type features (done: 4-way venue clustering with fixed categorical encoding)
 - recency-weighted training (done: exponential decay sample_weight with per-pipeline half-lives)
-- monotonic constraints
+- monotonic constraints (done for qualifying; no clear gain for the race)
 - ensembling the gain/anchor and direct models (done: blended lane — mean of both projections, re-ranked)
 - safety-car and red-flag conditions
 - tyre, telemetry, pit-stop and track-specific history features

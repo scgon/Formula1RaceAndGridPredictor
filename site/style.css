@@ -204,8 +204,6 @@ th[aria-sort] button { color: var(--ink); text-decoration-style: solid; }
 .stack .faded { opacity: .35; }
 .stack i:not(:last-child) { border-radius: 0; }
 .standings { max-width: 46rem; margin-top: .75rem; }
-.score { max-width: 34rem; margin-top: .75rem; }
-.score i { background: var(--series); }
 .solo { margin-top: 1.5rem; }
 section.near { margin-top: 1.5rem; }
 

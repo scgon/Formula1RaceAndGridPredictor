@@ -302,17 +302,17 @@ export function projectionChart({ drivers, lane, value, describe, label, readout
 }
 
 /** Each model's first three against the actual ones (null while unknown).
-    `score` gives the points of a model's three. */
+    `score`, where the page counts points, gives those of a model's three. */
 export function topThree({ title, heads, picks, actual, tag, note, score }) {
   return h("div", null, h("h2", null, title),
-    table([th("Model"), heads.map((name) => th(name)), actual ? th("Points", true) : []].flat(), [
+    table([th("Model"), heads.map((name) => th(name)), actual && score ? th("Points", true) : []].flat(), [
       picks.map(({ name, chosen, codes }) => h("tr", { class: chosen && "chosen" },
         h("th", { scope: "row" }, name),
         codes.map((code, i) => td([tag(code),
           actual?.[i] === code && h("span", { class: "right", title: "Right place" }, " ✓"),
           actual?.includes(code) && actual[i] !== code && h("span", { title: note.title }, " ~")])),
-        actual && td(score(codes, actual), true))),
-      actual && h("tr", null, h("th", { scope: "row" }, "Result"), actual.map((code) => td(tag(code))), td("")),
+        actual && score && td(score(codes, actual), true))),
+      actual && h("tr", null, h("th", { scope: "row" }, "Result"), actual.map((code) => td(tag(code))), score && td("")),
     ].filter(Boolean).flat()),
     actual && h("p", { class: "quiet" }, note.key));
 }
