@@ -79,7 +79,7 @@ import predict_race
 import webapp_common
 
 #: Bump when a field is renamed, removed or changes meaning.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 PROFILE = "fast"
 DECIMALS = 4  # enough to reproduce every displayed number; keeps files small
 
@@ -406,11 +406,12 @@ def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, c
     summary = None
     if records:
         frame = pd.DataFrame(records)
+        # for the podium the rates are the share of the three picks that were right
         summary = {"rounds_scored": int(frame["hit"].notna().sum()),
                    "hit_rate": frame["hit"].mean(),
                    "top3_hit_rate": frame["top3"].mean(),
                    "baseline_hit_rate": frame["base"].mean(),
-                   "points": int(f1_common.CALL_POINTS * frame["hit"].sum())}
+                   "points": round(f1_common.CALL_POINTS * frame["hit"].sum())}
     return clean({
         "schema_version": SCHEMA_VERSION,
         "season": year,
@@ -427,8 +428,8 @@ def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, c
             "rank": row.pred_rank,
             "probability": row.probability,
         } for row in pred["table"].itertuples()],
-        "pick": pred["top1"],
-        "baseline_pick": pred["baseline"],
+        "picks": pred["picks"],  # three for the podium, one for the others
+        "baseline_picks": pred["baseline"],
         "baseline_rule": spec["baseline_note"],
         "actual": pred["actual"] or None,  # several for the podium or a tie
         "backtest": {"summary": summary, "rounds": records},

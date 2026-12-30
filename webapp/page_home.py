@@ -125,17 +125,17 @@ with extras_col:
         "only it runs.\n\n"
         "- **Pole position** — day-before-quali information (FP1/FP2, sprint quali, quali form)\n"
         "- **Race winner** — from the grid, practice pace, sprint results and form\n"
-        "- **Race podium** — every driver's percent chance of a top-three finish\n"
+        "- **Race podium** — every driver's percent chance of a top-three finish; the best three are the picks\n"
         "- **First retirement** — adds driver/team reliability history\n"
         "- **Fastest lap** — one-lap pace, race pace and past fastest laps\n"
         "- **Sprint pole / Sprint winner** — Friday practice plus past sprint and quali form (sprint weekends only)\n"
         "- **Championship winner** — every driver's title chance from the standings, form and practice pace\n"
-        "- **Baselines** — best quali form, grid P1, most retirements, most fastest laps, sprint pole sitter, points leader\n"
+        "- **Baselines** — best quali form, grid P1, the top three in qualifying (podium), most retirements, most fastest laps, sprint pole sitter, points leader\n"
     )
     with st.expander("Milestone models"):
         st.markdown(
             "Each model scores every driver with a probability; the top pick is the "
-            "prediction. First-retirement and fastest-lap targets come from race lap "
+            "prediction (the top three for the podium, scored by how many finished on it). First-retirement and fastest-lap targets come from race lap "
             "data, so this pipeline keeps its own season files (`extras_season_*.csv`); "
             "the sprint targets are derived from the stored sprint quali and sprint "
             "race results. The championship winner model instead trains on every "

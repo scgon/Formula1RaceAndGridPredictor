@@ -248,7 +248,8 @@ def test_championship_page_constructors_run():
 
 
 @pytest.mark.slow
-def test_extras_page_full_run_on_a_completed_round():
+@pytest.mark.parametrize("milestone", ["Pole position", "Race podium"])
+def test_extras_page_full_run_on_a_completed_round(milestone):
     # a completed extras season: the milestone models resolve to post mode
     # (the round is completed), so the render is fully scored and deterministic
     # apart from the schedule fetch
@@ -260,6 +261,7 @@ def test_extras_page_full_run_on_a_completed_round():
     at.run()
     assert not at.exception
     at.sidebar.selectbox(key="extras_season").set_value(season)
+    at.sidebar.selectbox(key="extras_milestone").set_value(milestone)
     at.run()  # re-render the target selectbox with the chosen season's rounds
     at.sidebar.selectbox(key="extras_target").set_value(
         _completed_target_label(at, "extras_target"))
@@ -269,6 +271,11 @@ def test_extras_page_full_run_on_a_completed_round():
     assert any("Review" in s.value for s in at.subheader)
     assert at.dataframe  # the probability table rendered
     _assert_backtest_from_round_one(at, "extras")
+    if milestone == "Race podium":  # three picks on both sides, counted as drivers
+        table = next(d.value for d in at.dataframe if "Model pick" in d.value.columns)
+        assert all(len(picks.split(" / ")) == 3 for col in ("Model pick", "Baseline pick") for picks in table[col])
+        assert table["Hit"].str.fullmatch(r"[0-3] of 3").all()
+        assert "Model podium drivers right" in [m.label for m in at.metric]
 
 
 @pytest.mark.slow

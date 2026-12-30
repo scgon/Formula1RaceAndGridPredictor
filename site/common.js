@@ -1,6 +1,6 @@
 // Shared by every page: drawing helpers, charts, tables and the page loader.
 // The data is written by scripts/export_predictions.py.
-const SCHEMA = 3;
+const SCHEMA = 4;
 
 /** A readable name for every feature any of the models can report. */
 const FEATURES = {

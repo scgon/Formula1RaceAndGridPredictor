@@ -4,7 +4,9 @@ championship winner — ONE small binary classifier per run, selected with
 the CLI --milestone flag or the web-app Milestone selectbox.
 
 The selected model scores every driver of the target round with P(driver
-achieves the milestone); the top probability is the predicted driver. The
+achieves the milestone); the top probability is the predicted driver. A
+podium has three right answers, so there the three best chances are the
+picks, scored by how many of them finished on it (`picks` in TARGETS). The
 pole model uses day-before-quali information only (FP1/FP2, sprint
 qualifying, past qualifying form — the same constraint the grid pipeline
 originally used), so it never needs the target round's qualifying and runs
@@ -338,8 +340,11 @@ TARGETS = {
         "rows_column": "grid",
         "train_columns": ("finish", "grid"),
         "features": PODIUM_FEATURES,
-        "baseline_sort": (("grid", True), ("driver_number", True)),
-        "baseline_note": "the driver starting from pole (grid P1)",
+        # three drivers achieve this one, so the model and the baseline
+        # each name three (every other milestone has one pick)
+        "picks": 3,
+        "baseline_sort": (("quali_pos", True), ("grid", True), ("driver_number", True)),
+        "baseline_note": "the top three in qualifying",
     },
     "first_dnf": {
         "label": "First retirement",
@@ -977,13 +982,24 @@ def target_rows(features, round_number, name):
     return eligible
 
 
-def baseline_pick(rows, name):
-    """The naive pick for one milestone (the sort in TARGETS; NaN values
-    sort last, driver_number breaks ties deterministically)."""
+def pick_count(name):
+    """How many drivers a milestone's model and baseline each pick."""
+    return TARGETS[name].get("picks", 1)
+
+
+def share_right(picks, actual):
+    """The share of `picks` who achieved the milestone: 0 or 1 for a single
+    pick, thirds for the podium's three. NaN while the outcome is unknown."""
+    return sum(d in actual for d in picks) / len(picks) if actual else np.nan
+
+
+def baseline_picks(rows, name):
+    """The naive picks for one milestone, best first (the sort in TARGETS;
+    NaN values sort last, driver_number breaks ties deterministically)."""
     cols = [c for c, _ in TARGETS[name]["baseline_sort"]]
     ascending = [a for _, a in TARGETS[name]["baseline_sort"]]
     ordered = rows.sort_values(cols, ascending=ascending, na_position="last")
-    return str(ordered.iloc[0]["driver"])
+    return [str(d) for d in ordered.head(pick_count(name))["driver"]]
 
 
 def actual_drivers(features, round_number, name):
@@ -1088,7 +1104,10 @@ def backtest_records(features, min_train_rounds, profile="fast", milestone="pole
     Each record carries the hit flags for the model top pick, the model
     top-3 and the naive baseline, the predicted/baseline/actual driver
     names, and the probability the model assigned to its own pick and to
-    the actual driver. Rounds without a first retirement (nobody retired)
+    the actual driver. For the podium `hit` and `base` are the share of the
+    three picks that finished on it (see share_right), `picks`, `baseline`
+    and `actual` name three drivers, and the two probabilities are averages
+    over them. Rounds without a first retirement (nobody retired)
     score NaN when the first-retirement model is selected, so hit rates
     average only over rounds where the milestone exists. Completed rounds
     with no eligible candidates at all (non-sprint weekends for the sprint
@@ -1107,6 +1126,7 @@ def backtest_records(features, min_train_rounds, profile="fast", milestone="pole
         opener = None
     rounds = sorted(features["round"].unique())
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
+    n_picks = pick_count(milestone)
     records = []
     for r in rounds:
         train_previous = common.backtest_previous(rounds, r, min_train_rounds, None, opener)
@@ -1129,39 +1149,36 @@ def backtest_records(features, min_train_rounds, profile="fast", milestone="pole
                                                train_previous)
         except ValueError:
             rec.update({"hit": np.nan, "top3": np.nan, "base": np.nan,
-                        "top1": None, "actual": None, "baseline": None,
+                        "picks": None, "actual": None, "baseline": None,
                         "pick_proba": np.nan, "actual_proba": np.nan})
             records.append(rec)
             continue
         rec["train_rounds"] = _train_rounds_count(train)
         ranked = predict_round(model, features, r, milestone, used)
         actual = actual_drivers(features, r, milestone)
-        top1 = str(ranked.iloc[0]["driver"])
+        favourites = ranked.head(n_picks)
+        picks = [str(d) for d in favourites["driver"]]
         top3 = [str(d) for d in ranked.head(3)["driver"]]
-        base = baseline_pick(target_rows(features, r, milestone), milestone)
-        pick_proba = float(ranked.iloc[0]["probability"])
-        actual_proba = float(ranked.loc[ranked["driver"].isin(actual), "probability"].max()) \
-            if actual else np.nan
-        if not actual:
-            hit = top3_hit = base_hit = np.nan
-        else:
-            hit = float(top1 in actual)
-            top3_hit = float(any(d in actual for d in top3))
-            base_hit = float(base in actual)
+        base = baseline_picks(target_rows(features, r, milestone), milestone)
+        # tied first retirements are one right answer, so the best chance
+        # among them counts; the podium's three are three
+        actual_proba = ranked.loc[ranked["driver"].isin(actual), "probability"].agg(
+            "mean" if n_picks > 1 else "max")
         rec.update({
-            "hit": hit,
-            "top3": top3_hit,
-            "base": base_hit,
-            "top1": top1,
+            "hit": share_right(picks, actual),
+            "top3": float(any(d in actual for d in top3)) if actual else np.nan,
+            "base": share_right(base, actual),
+            "picks": " / ".join(picks),
             "actual": " / ".join(sorted(actual)) if actual else None,
-            "baseline": base,
-            "pick_proba": pick_proba,
-            "actual_proba": actual_proba,
+            "baseline": " / ".join(base),
+            "pick_proba": float(favourites["probability"].mean()),
+            "actual_proba": float(actual_proba) if actual else np.nan,
         })
         records.append(rec)
         if common.VERBOSITY >= 2 and pd.notna(rec.get("hit")):
-            outcome = "hit" if rec["hit"] == 1 else "miss"
-            common.vprint(2, f"  round {r:>2} result: pick {rec['top1']} "
+            outcome = (f"{round(n_picks * rec['hit'])} of {n_picks}" if n_picks > 1
+                       else "hit" if rec["hit"] == 1 else "miss")
+            common.vprint(2, f"  round {r:>2} result: pick {rec['picks']} "
                           f"({100 * rec['pick_proba']:.0f}%) | baseline {rec['baseline']} "
                           f"| actual {rec['actual']} | {outcome}")
     return records
@@ -1175,17 +1192,24 @@ def _hit_rate(records, field):
 def backtest_report(records, milestone="pole"):
     spec = TARGETS[milestone]
     label = spec["label"].lower()
-    print(f"\n=== Rolling backtest: {label} (model top pick vs naive baselines) ===")
+    n_picks = pick_count(milestone)
+    what = f"model top {n_picks}" if n_picks > 1 else "model top pick"
+    print(f"\n=== Rolling backtest: {label} ({what} vs naive baselines) ===")
     if common.VERBOSITY >= 1:
-        print(f"{'rd':>3}  {'event':<26} {'pick':>6} {'baseline':>9} {'actual':>10} {'hit':>6}")
+        pick_width, base_width, actual_width = (15, 15, 15) if n_picks > 1 else (6, 9, 10)
+        print(f"{'rd':>3}  {'event':<26} {'pick':>{pick_width}} {'baseline':>{base_width}} "
+              f"{'actual':>{actual_width}} {'hit':>6}")
         for rec in records:
             hit = rec.get("hit")
-            mark = "hit" if hit == 1 else ("-" if pd.notna(hit) else "?")
+            if n_picks > 1:
+                mark = f"{round(n_picks * hit)}/{n_picks}" if pd.notna(hit) else "?"
+            else:
+                mark = "hit" if hit == 1 else ("-" if pd.notna(hit) else "?")
             actual = rec.get("actual") or "—"
             if milestone == "first_dnf" and not rec.get("dnf_any"):
                 actual = "no retirement"
-            print(f"{rec['round']:>3}  {rec['event']:<26} {str(rec.get('top1') or '—'):>6} "
-                  f"{str(rec.get('baseline') or '—'):>9} {actual:>10} {mark:>6}")
+            print(f"{rec['round']:>3}  {rec['event']:<26} {str(rec.get('picks') or '—'):>{pick_width}} "
+                  f"{str(rec.get('baseline') or '—'):>{base_width}} {actual:>{actual_width}} {mark:>6}")
     if not records:
         print("not enough completed rounds for a backtest yet")
         return
@@ -1198,8 +1222,9 @@ def backtest_report(records, milestone="pole"):
     else:
         denom = ""
     print(f"\nMean over {n} predicted rounds{denom}:")
-    for title, field in (("model top-1 hit", "hit"), ("model top-3 hit", "top3"),
-                         ("baseline hit", "base")):
+    titles = (("model top-1 hit", "model top-3 hit", "baseline hit") if n_picks == 1
+              else ("model drivers right", "model at least one", "baseline drivers right"))
+    for title, field in zip(titles, ("hit", "top3", "base")):
         rate = _hit_rate(records, field)
         print(f"{title:<22}" + (f"{100 * rate:>9.0f}%" if pd.notna(rate) else "        –"))
 
@@ -1214,7 +1239,8 @@ def final_predictions(features, target, profile="fast", milestone="pole",
     Returns a single entry holding the milestone name, the model, its
     training frame, the feature list it actually used, the hyperparameters
     the profile picked, the ranked prediction table (with probabilities),
-    the top pick, the naive baseline pick, and the actual milestone
+    the picks (three for the podium), the naive baseline's, the share of
+    the model's that was right ("hit"), and the actual milestone
     drivers when already known (milestones with pre_scored in TARGETS —
     pole, sprint pole and sprint winner — are all decided before the race,
     so they are scored even in pre mode; the other race milestones only in
@@ -1237,7 +1263,7 @@ def final_predictions(features, target, profile="fast", milestone="pole",
         return {"name": milestone,
                 "error": f"no {spec['label'].lower()} candidates for this round{suffix}"}
     actual = sorted(actual_drivers(features, target, milestone))
-    top1 = str(table.iloc[0]["driver"])
+    picks = [str(d) for d in table.head(pick_count(milestone))["driver"]]
     return {
         "name": milestone,
         "model": model,
@@ -1245,11 +1271,12 @@ def final_predictions(features, target, profile="fast", milestone="pole",
         "features": used,
         "params": tuned,
         "table": table,
-        "top1": top1,
+        "top1": picks[0],
         "top3": [str(d) for d in table.head(3)["driver"]],
-        "baseline": baseline_pick(target_rows(features, target, milestone), milestone),
+        "picks": picks,
+        "baseline": baseline_picks(target_rows(features, target, milestone), milestone),
         "actual": actual,
-        "hit": (top1 in actual) if actual else None,
+        "hit": share_right(picks, actual) if actual else None,
         "train_rounds": _train_rounds_count(train),
     }
 
@@ -1312,13 +1339,15 @@ def final_report(features, year, target, event_name, mode, profile="fast",
     if "error" in pred:
         print(f"\nNo model — {pred['error']}")
         return pred
-    print(f"\n{spec['label']} — predicted: {pred['top1']}")
-    print(f"baseline pick ({spec['baseline_note']}): {pred['baseline']}")
+    print(f"\n{spec['label']} — predicted: {' / '.join(pred['picks'])}")
+    print(f"baseline pick ({spec['baseline_note']}): {' / '.join(pred['baseline'])}")
     table = pred["table"] if common.VERBOSITY >= 2 else pred["table"].head(5)
     for i, (_, row) in enumerate(table.iterrows(), 1):
         print(f"  {i:>2}  {row['driver']:<4} {row['team']:<20} {100 * row['probability']:>5.1f}%")
     if pred["actual"]:
-        verdict = "hit" if pred["top1"] in pred["actual"] else "miss"
+        n_picks = len(pred["picks"])
+        verdict = (f"{round(n_picks * pred['hit'])} of {n_picks} right" if n_picks > 1
+                   else "hit" if pred["hit"] else "miss")
         print(f"  actual: {' / '.join(pred['actual'])}  ({verdict})")
     elif mode == "post" or spec.get("pre_scored"):
         print("  actual: not known yet")

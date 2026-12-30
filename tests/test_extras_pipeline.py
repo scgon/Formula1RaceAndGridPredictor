@@ -77,24 +77,89 @@ def test_make_classifier_profiles():
         predict_extras.make_classifier(names, profile="turbo")
 
 
-def test_baseline_pick_sorts_by_the_milestone_spec():
+def test_baseline_picks_sort_by_the_milestone_spec():
     rows = pd.DataFrame({
         "driver": ["Alpha", "Bravo", "Charlie", "Delta"],
         "quali_form_season": [3.2, 2.1, np.nan, 4.0],
         "driver_number": ["1", "4", "16", "12"],
     })
     # pole: best season quali form wins, NaN sorts last
-    assert predict_extras.baseline_pick(rows, "pole") == "Bravo"
+    assert predict_extras.baseline_picks(rows, "pole") == ["Bravo"]
 
 
-def test_baseline_pick_winner_and_podium_are_grid_p1():
+def test_baseline_picks_grid_p1_for_the_winner_and_qualifying_for_the_podium():
+    # Alpha was fastest in qualifying and starts last after a penalty
     rows = pd.DataFrame({
-        "driver": ["Alpha", "Bravo", "Charlie"],
-        "grid": [2.0, 1.0, 3.0],
-        "driver_number": ["1", "4", "16"],
+        "driver": ["Alpha", "Bravo", "Charlie", "Delta", "Echo"],
+        "quali_pos": [1.0, 2.0, 4.0, 3.0, np.nan],
+        "grid": [5.0, 1.0, 3.0, 2.0, 4.0],
+        "driver_number": ["1", "4", "16", "12", "20"],
     })
-    assert predict_extras.baseline_pick(rows, "winner") == "Bravo"
-    assert predict_extras.baseline_pick(rows, "podium") == "Bravo"
+    assert predict_extras.baseline_picks(rows, "winner") == ["Bravo"]
+    assert predict_extras.baseline_picks(rows, "podium") == ["Alpha", "Bravo", "Delta"]
+
+
+def test_only_the_podium_has_three_picks():
+    assert {name: predict_extras.pick_count(name) for name in predict_extras.TARGETS} == {
+        name: 3 if name == "podium" else 1 for name in EXPECTED_MILESTONES}
+
+
+def test_share_right():
+    podium = {"A", "B", "C"}
+    assert predict_extras.share_right(["C", "A", "B"], podium) == 1  # any order
+    assert predict_extras.share_right(["A", "D", "B"], podium) == pytest.approx(2 / 3)
+    assert predict_extras.share_right(["D", "E", "F"], podium) == 0
+    assert predict_extras.share_right(["A"], {"A"}) == 1
+    assert np.isnan(predict_extras.share_right(["A"], set()))  # not decided yet
+
+
+def _podium_run(monkeypatch, milestone):
+    """One scored and one upcoming round with fixed chances: the model likes
+    A, B, C, D in that order, qualifying went D, A, B, C, and A, C and D
+    finished on the podium with D the winner."""
+    order = ["A", "B", "C", "D"]
+    chances = [0.9, 0.6, 0.3, 0.2]
+    rows = [{"round": r, "event": f"Race {r}", "driver_number": str(i), "driver": d, "team": "T",
+             "grid": 1.0 + i, "quali_pos": 1.0 + "DABC".index(d), "dnf": 0,
+             "finish": {"D": 1.0, "A": 2.0, "C": 3.0, "B": 4.0}[d] if r == 2 else np.nan,
+             "winner": int(r == 2 and d == "D"), "podium": int(r == 2 and d != "B")}
+            for r in (1, 2, 3) for i, d in enumerate(order)]
+    train = pd.DataFrame({"round": [1]})
+    monkeypatch.setattr(predict_extras, "train_model", lambda *_a, **_k: (None, train, [], None))
+    monkeypatch.setattr(predict_extras, "predict_round", lambda _m, features, r, *_a: (
+        features[features["round"] == r].assign(probability=chances, pred_rank=[1, 2, 3, 4])))
+    features = pd.DataFrame(rows)
+    return features, predict_extras.backtest_records(features, 1, milestone=milestone)
+
+
+def test_podium_backtest_scores_three_picks_on_both_sides(monkeypatch, capsys):
+    features, (scored, upcoming) = _podium_run(monkeypatch, "podium")
+    assert scored["picks"] == "A / B / C" and scored["baseline"] == "D / A / B"
+    assert scored["actual"] == "A / C / D"
+    assert scored["hit"] == scored["base"] == pytest.approx(2 / 3)
+    assert scored["top3"] == 1.0
+    assert scored["pick_proba"] == pytest.approx(0.6)            # A, B and C
+    assert scored["actual_proba"] == pytest.approx(1.4 / 3)      # A, C and D
+    assert upcoming["picks"] == "A / B / C" and upcoming["actual"] is None
+    assert np.isnan(upcoming["hit"]) and np.isnan(upcoming["base"])
+
+    capsys.readouterr()
+    predict_extras.backtest_report([scored, upcoming], "podium")
+    report = capsys.readouterr().out
+    assert "2/3" in report and "model drivers right          67%" in report
+
+    pred = predict_extras.final_predictions(features, 2, milestone="podium")
+    assert pred["picks"] == ["A", "B", "C"] and pred["baseline"] == ["D", "A", "B"]
+    assert pred["hit"] == pytest.approx(2 / 3)
+    assert predict_extras.final_predictions(features, 3, milestone="podium")["hit"] is None
+
+
+def test_single_pick_milestones_still_score_one_driver(monkeypatch):
+    _, (scored, upcoming) = _podium_run(monkeypatch, "winner")
+    assert scored["picks"] == scored["baseline"] == "A" and scored["actual"] == "D"
+    assert scored["hit"] == scored["base"] == scored["top3"] == 0.0
+    assert scored["pick_proba"] == 0.9 and scored["actual_proba"] == 0.2
+    assert np.isnan(upcoming["hit"])
 
 
 def _extras_features():

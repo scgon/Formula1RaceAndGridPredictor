@@ -63,6 +63,9 @@ def test_race_page_offers_retirement_odds():
 
 def test_every_milestone_and_championship_has_a_page():
     assert set(_keys(_script("milestones"), "MILESTONES")) == set(predict_extras.TARGETS)
+    # the rule named on the page is the one the podium is scored against
+    note = predict_extras.TARGETS["podium"]["baseline_note"]
+    assert f'podium: {{ name: "Podium finish", rule: "{note}" }}' in _script("milestones")
     kinds = re.search(r"^const KINDS = \{(.*?)\};", _script("championship"), re.M)[1]
     assert set(re.findall(r"(\w+):", kinds)) == set(predict_championship.CHAMPIONSHIPS)
 

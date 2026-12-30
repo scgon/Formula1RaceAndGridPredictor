@@ -341,7 +341,7 @@ Supported milestones:
 - sprint_win
 - champion
 
-Each milestone has its own classifier and its own feature set. The final prediction is the driver with the highest predicted probability for the selected target.
+Each milestone has its own classifier and its own feature set. The final prediction is the driver with the highest predicted probability for the selected target. A podium has three right answers, so that model names its three best drivers and is scored by how many of them finished on the podium, against the top three in qualifying scored the same way.
 
 The pipeline stores its own season CSVs (`data/extras_season_*.csv`) because race-lap data and retirement/fastest-lap definitions are not part of the two main season bundles.
 
