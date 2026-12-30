@@ -14,6 +14,9 @@ name: Refresh bundled season data
 # The deploy job publishes that artifact on Cloudflare (wrangler.jsonc). It
 # does nothing until the repository has the secrets CLOUDFLARE_API_TOKEN and
 # CLOUDFLARE_ACCOUNT_ID, and only ever deploys from main.
+#
+# The comment job then tells the pull requests: one comment when a merged one
+# is live, one when a deploy fails (scripts/comment_on_deploy.py).
 
 on:
   schedule:
@@ -111,12 +114,17 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 120 # two whole seasons when nothing is cached
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
     env:
       OMP_NUM_THREADS: "1" # faster than several threads for fits this small
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }} # the branch as it is now, with the commit the refresh just made
+      - name: Note the commit the site is made from
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -161,6 +169,8 @@ jobs:
     if: ${{ !cancelled() && needs.export.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      deployed: ${{ steps.deploy.outcome }} # skipped without the secrets
     steps:
       # A job condition cannot read secrets, so a step looks for them.
       - name: Look for the Cloudflare secrets
@@ -200,9 +210,35 @@ jobs:
         with:
           node-version: "24"
       - name: Deploy
+        id: deploy
         if: steps.secrets.outputs.found == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
         run: npx --yes wrangler@4.177.0 deploy # pinned: this step holds the token
+
+  # A job of its own, so that the token that can write comments and the
+  # Cloudflare token never share a machine.
+  comment:
+    needs: [export, deploy]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    continue-on-error: true # a lost comment must not fail the run of a good deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # comments on pull requests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0 # to tell which merges the deployed commit contains
+      - name: Comment on the pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPORT_RESULT: ${{ needs.export.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          DEPLOYED: ${{ needs.deploy.outputs.deployed }}
+          EXPORTED_COMMIT: ${{ needs.export.outputs.commit }}
+        run: python3 scripts/comment_on_deploy.py
