@@ -1,12 +1,13 @@
 """Offline unit tests for pipelines/predict_extras.py: the TARGETS specs,
 retirement classification, candidate/baseline/actual selection, sprint
-weekend detection, the championship standings/pool machinery and an
-end-to-end classifier train+score on synthetic data."""
+weekend detection, the championship standings, the earlier seasons the models
+learn from and the backtest. The models themselves: test_milestone_odds.py."""
+
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.ensemble import HistGradientBoostingClassifier
 
 import f1_common
 import predict_extras
@@ -18,12 +19,11 @@ EXPECTED_MILESTONES = {"pole", "winner", "podium", "first_dnf", "fastest_lap",
 
 def test_targets_cover_the_eight_milestones():
     assert set(predict_extras.TARGETS) == EXPECTED_MILESTONES
-    required_spec = {"label", "column", "rows_column", "train_columns",
+    required_spec = {"label", "column", "rows_column", "model",
                      "features", "baseline_sort", "baseline_note"}
     for name, spec in predict_extras.TARGETS.items():
         assert required_spec <= set(spec), name
         assert spec["features"], name
-        assert isinstance(spec["train_columns"], tuple), name
         assert len({col for col, _ in spec["baseline_sort"]}) == len(spec["baseline_sort"])
         for col, ascending in spec["baseline_sort"]:
             assert isinstance(col, str) and isinstance(ascending, bool), name
@@ -43,12 +43,6 @@ def test_prequali_capable_milestones():
     assert pre_scored == {"pole", "sprint_pole", "sprint_win"}
 
 
-def test_champion_is_the_only_season_history_target():
-    cross_season = {name for name, spec in predict_extras.TARGETS.items()
-                    if spec.get("season_history")}
-    assert cross_season == {"champion"}
-
-
 @pytest.mark.parametrize("status,expected", [
     ("Finished", True), ("Lapped", True), ("Disqualified", True),
     ("+1 Lap", True), ("+3 Laps", True),
@@ -57,24 +51,6 @@ def test_champion_is_the_only_season_history_target():
 ])
 def test_finished_like(status, expected):
     assert predict_extras._finished_like(status) is expected
-
-
-def test_usable_features_drops_all_nan_columns():
-    names = ["a", "b", "team_id"]
-    frame = pd.DataFrame({"a": [1.0, np.nan, 2.0], "b": [np.nan] * 3,
-                          "team_id": [0.0, 1.0, 0.0]})
-    assert predict_extras.usable_features(frame, names) == ["a", "team_id"]
-
-
-def test_make_classifier_profiles():
-    names = ["a", "b", "team_id"]
-    model = predict_extras.make_classifier(names)
-    assert isinstance(model, HistGradientBoostingClassifier)
-    assert model.random_state == 42
-    assert model.categorical_features == [names.index("team_id")]
-    assert model.min_samples_leaf == 10  # positives are ~1/20 of the rows
-    with pytest.raises(ValueError):
-        predict_extras.make_classifier(names, profile="turbo")
 
 
 def test_baseline_picks_sort_by_the_milestone_spec():
@@ -124,10 +100,9 @@ def _podium_run(monkeypatch, milestone):
              "finish": {"D": 1.0, "A": 2.0, "C": 3.0, "B": 4.0}[d] if r == 2 else np.nan,
              "winner": int(r == 2 and d == "D"), "podium": int(r == 2 and d != "B")}
             for r in (1, 2, 3) for i, d in enumerate(order)]
-    train = pd.DataFrame({"round": [1]})
-    monkeypatch.setattr(predict_extras, "train_model", lambda *_a, **_k: (None, train, [], None))
-    monkeypatch.setattr(predict_extras, "predict_round", lambda _m, features, r, *_a: (
-        features[features["round"] == r].assign(probability=chances, pred_rank=[1, 2, 3, 4])))
+    monkeypatch.setattr(predict_extras, "predictor", lambda *_a: None)
+    monkeypatch.setattr(predict_extras, "predict_round", lambda _m, rows: (
+        rows.assign(probability=chances, pred_rank=[1, 2, 3, 4]), SimpleNamespace(train_rounds=1)))
     features = pd.DataFrame(rows)
     return features, predict_extras.backtest_records(features, 1, milestone=milestone)
 
@@ -210,156 +185,9 @@ def test_is_sprint_weekend_keys_on_the_session_names():
         "Session3": "Qualifying", "Session4": "Race"}))
 
 
-def _milestone_features(rounds=4, per_round=10, seed=2):
-    spec_cols = predict_extras.TARGETS["pole"]["features"]
-    rng = np.random.RandomState(seed)
-    rows = []
-    for rnd in range(1, rounds + 1):
-        for i in range(per_round):
-            row = {"round": rnd, "driver_number": str(i + 1), "driver": f"D{i}",
-                   "team": f"T{i % 3}", "quali_pos": float(i + 1),
-                   "pole": int(i == 0)}
-            for col in spec_cols:
-                row[col] = rng.rand()
-            rows.append(row)
-    return pd.DataFrame(rows)
+# --- championship standings and earlier seasons ------------------------------
 
-
-def test_train_and_score_a_pole_classifier():
-    features = _milestone_features()
-    # one spec feature stays all-NaN: usable_features must drop it for the fit
-    nan_col = next(c for c in predict_extras.TARGETS["pole"]["features"]
-                   if c != "team_id")
-    features[nan_col] = np.nan
-
-    model, train, used, tuned = predict_extras.train_model(features, 4, "pole")
-    assert tuned is None  # fast profile
-    assert sorted(train["round"].unique()) == [1, 2, 3]
-    assert "team_id" in used
-    assert nan_col not in used
-
-    rows = predict_extras.target_rows(features, 4, "pole")
-    proba = model.predict_proba(rows[used].to_numpy(dtype=float))
-    assert proba.shape == (10, 2)
-    assert np.allclose(proba.sum(axis=1), 1.0)
-
-
-def test_train_model_rejects_single_class_training_sets():
-    features = _milestone_features()
-    features["pole"] = 0  # nobody ever took pole in the training window
-    with pytest.raises(ValueError):
-        predict_extras.train_model(features, 4, "pole")
-
-
-def test_feature_specs_carry_the_shared_feature_blocks():
-    """Every milestone's feature list includes the teammate head-to-head,
-    the rookie experience counter and the circuit-type categorical (the
-    race-only h2h stays out of the day-before-quali information sets)."""
-    for name in ("winner", "podium", "first_dnf", "fastest_lap", "champion"):
-        spec = predict_extras.TARGETS[name]["features"]
-        assert "h2h_race_season" in spec and "h2h_quali_season" in spec, name
-        assert "rounds_before" in spec and "circuit_type_id" in spec, name
-    for name in ("pole", "sprint_pole", "sprint_win"):
-        spec = predict_extras.TARGETS[name]["features"]
-        assert "h2h_race_season" not in spec  # day-before-quali information set
-        assert "h2h_quali_season" in spec and "rounds_before" in spec, name
-
-
-def test_build_features_teammate_h2h_and_experience():
-    rows = []
-    for rnd in (1, 2):
-        for i, driver in enumerate(["A", "B"]):
-            rows.append({"round": rnd, "event": "Monaco Grand Prix",
-                         "driver_number": str(i + 1), "driver": driver,
-                         "team": "Team X", "quali_pos": float(i + 1),
-                         "quali_delta": 0.1 * i,
-                         "fp12_best_delta": 0.2 * i,
-                         "fp12_race_pace_delta": 0.3 * i,
-                         "sprint_quali_pos": np.nan,
-                         "sprint_finish": np.nan,
-                         "sprint_gain": np.nan,
-                         "finish": float(i + 1), "points": 25.0 - 7 * i,
-                         "status": "Finished", "pole": int(i == 0),
-                         "winner": int(i == 0), "dnf": 0, "first_dnf": 0,
-                         "fastest_lap": 0})
-    features = predict_extras.build_features(pd.DataFrame(rows))
-    by_rd = features.set_index(["round", "driver"])
-    assert np.isnan(by_rd.loc[(1, "A"), "h2h_race_season"])
-    # round 2's h2h sees round 1 only: mate finish 2 - own 1 = +1 for A
-    assert by_rd.loc[(2, "A"), "h2h_race_season"] == pytest.approx(1.0)
-    assert by_rd.loc[(2, "B"), "h2h_race_season"] == pytest.approx(-1.0)
-    assert by_rd.loc[(1, "A"), "rounds_before"] == 0.0
-    assert by_rd.loc[(2, "A"), "rounds_before"] == 1.0
-    assert (features["circuit_type_id"] ==
-            predict_extras.common.CIRCUIT_TYPE_IDS["street"]).all()
-
-
-def test_champion_pool_and_target_frames_agree_on_circuit_ids(tmp_path, monkeypatch):
-    """The champion model trains on history frames and predicts on the
-    target frame — its categorical circuit encoding must be identical in
-    both (fixed CIRCUIT_TYPE_IDS, not per-frame factorized codes)."""
-    monkeypatch.setattr(predict_extras.common, "DATA_DIR", tmp_path)
-    _race_season_raw(2022, champion="AAA", rounds=3).to_csv(
-        tmp_path / "season_2022.csv", index=False)
-    pool = predict_extras.champion_history(2024)
-    target = predict_extras.build_features(
-        predict_extras._champion_history_frame(_race_season_raw(2024, champion="BBB", rounds=3)))
-    ids = predict_extras.common.CIRCUIT_TYPE_IDS
-    assert set(pool["circuit_type_id"].unique()) <= set(ids.values())
-    assert set(target["circuit_type_id"].unique()) <= set(ids.values())
-    # the same event maps to the same id in both frames
-    pool_ids = pool.drop_duplicates("event").set_index("event")["circuit_type_id"]
-    target_ids = target.drop_duplicates("event").set_index("event")["circuit_type_id"]
-    for event in set(pool_ids.index) & set(target_ids.index):
-        assert pool_ids[event] == target_ids[event]
-
-
-def test_train_model_weights_recent_rounds_higher(monkeypatch, tmp_path):
-    monkeypatch.setattr(predict_extras.common, "MODEL_CACHE_DIR", tmp_path / "models")
-    features = _milestone_features()
-    captured = {}
-    real = predict_extras.common.train_or_load
-
-    def _spy(tag, X, target, rounds, **kwargs):
-        captured["weights"] = kwargs.get("sample_weight")
-        return real(tag, X, target, rounds, **kwargs)
-
-    monkeypatch.setattr(predict_extras.common, "train_or_load", _spy)
-    predict_extras.train_model(features, 4, "pole")
-    weights = captured["weights"]
-    assert weights is not None
-    assert weights.max() == pytest.approx(1.0)
-    assert np.all(np.diff(weights) >= -1e-12)
-
-
-def test_champion_model_weights_pool_rounds_season_unique(monkeypatch, tmp_path):
-    """The champion model's recency decay spans the cross-season pool with
-    season-unique round keys (bare round numbers repeat across seasons)."""
-    monkeypatch.setattr(predict_extras.common, "MODEL_CACHE_DIR", tmp_path / "models")
-    pool = _champion_pool()
-    target = predict_extras.add_championship_columns(_title_features(), 2024, 3,
-                                                      complete=True)
-    captured = {}
-    real = predict_extras.common.train_or_load
-
-    def _spy(tag, X, target_y, rounds, **kwargs):
-        captured["weights"] = kwargs.get("sample_weight")
-        return real(tag, X, target_y, rounds, **kwargs)
-
-    monkeypatch.setattr(predict_extras.common, "train_or_load", _spy)
-    predict_extras.train_model(target, 2, "champion", history=pool)
-    weights = captured["weights"]
-    assert weights is not None and len(weights) == len(pool)
-    # the most recent pool season outweighs the earlier one
-    seasons = pool["season"].to_numpy()
-    newest = weights[seasons == seasons.max()]
-    oldest = weights[seasons == seasons.min()]
-    assert newest.min() > oldest.max()
-
-
-# --- championship model ------------------------------------------------------
-
-# The race-CSV schema predict_race.py writes (what champion_history reads).
+# The race-CSV schema predict_race.py writes (what past_seasons reads).
 RACE_CSV_COLUMNS = [
     "round", "event", "driver_number", "driver", "team", "grid", "quali_time",
     "finish", "points", "status", "fp_race_pace_delta", "fp_best_delta",
@@ -430,15 +258,10 @@ def test_add_championship_columns_standings_and_label():
     assert r2.loc["AAA", "champ_points_before"] == 25.0
     assert r2.loc["BBB", "champ_points_before"] == 18.0
     assert r2.loc["CCC", "champ_points_before"] == 15.0
-    assert list(r2["champ_standing_before"]) == [1.0, 2.0, 3.0]
-    assert list(r2["champ_gap_before"]) == [0.0, 7.0, 10.0]
     assert list(df.loc[df["round"] == 2, "rounds_remaining"]) == [1.0] * 3
     # the round-2 title points themselves DO include its sprint result:
     # BBB banked 18 race + 7 sprint points (P2 in 2024) = 25 for round 3
     assert r2.loc["BBB", "title_points"] == 25.0
-    # per-driver accumulated team title points: T1 (AAA alone) vs T2 (BBB+CCC)
-    assert r2.loc["AAA", "team_title_points_before"] == 25.0
-    assert r2.loc["BBB", "team_title_points_before"] == 33.0
     # AAA took the title: the label rides on every AAA row
     assert list(df.loc[df["driver"] == "AAA", "champion"]) == [1, 1]
     assert list(df.loc[df["driver"] != "AAA", "champion"]) == [0, 0, 0, 0]
@@ -460,92 +283,87 @@ def test_add_championship_columns_pre_round_one_standings():
     df = predict_extras.add_championship_columns(_title_features(), 2024, 3, complete=True)
     r1 = df[df["round"] == 1]
     assert list(r1["champ_points_before"]) == [0.0, 0.0, 0.0]
-    assert list(r1["champ_standing_before"]) == [1.0, 1.0, 1.0]  # everyone level
     assert list(r1["rounds_remaining"]) == [2.0] * 3
 
 
-def test_champion_history_pools_earlier_seasons(tmp_path, monkeypatch):
-    monkeypatch.setattr(predict_extras.common, "DATA_DIR", tmp_path)
-    _race_season_raw(2022, champion="AAA").to_csv(tmp_path / "season_2022.csv", index=False)
-    _race_season_raw(2023, champion="BBB").to_csv(tmp_path / "season_2023.csv", index=False)
-    # the target year, an extras CSV and an older-schema file are all ignored
-    _race_season_raw(2024, champion="CCC").to_csv(tmp_path / "season_2024.csv", index=False)
-    _race_season_raw(2023).to_csv(tmp_path / "extras_season_2023.csv", index=False)
+def _bundle(folder, year, **season):
+    """A synthetic season's race and qualifying CSVs in `folder`."""
+    race = _race_season_raw(year, **season)
+    race.to_csv(folder / f"season_{year}.csv", index=False)
+    race.assign(quali_pos=race["grid"], sprint_quali_delta=np.nan).to_csv(
+        folder / f"quali_season_{year}.csv", index=False)
+    return race
 
-    pool = predict_extras.champion_history(2024)
+
+def test_past_seasons_pools_the_earlier_seasons(tmp_path, monkeypatch):
+    monkeypatch.setattr(f1_common, "DATA_DIR", tmp_path)
+    for year, champion in ((2022, "AAA"), (2023, "BBB"), (2024, "CCC")):
+        _bundle(tmp_path, year, champion=champion)
+    (tmp_path / "season_2021.csv").write_text((tmp_path / "season_2022.csv").read_text())  # no qualifying
+
+    pool = predict_extras.past_seasons(2024)
     assert sorted(pool["season"].unique()) == [2022, 2023]
-    # each pooled season labels its own champion on every one of their rows
     for year, champion in ((2022, "AAA"), (2023, "BBB")):
         season = pool[pool["season"] == year]
-        assert set(season.loc[season["champion"] == 1, "driver"]) == {champion}
+        for milestone in ("champion", "winner", "pole"):
+            assert set(season.loc[season[milestone] == 1, "driver"]) == {champion}
         assert season.loc[season["driver"] == champion, "champion"].all()
-    # the pool carries every champion-model feature and the standings columns
-    for col in predict_extras.TARGETS["champion"]["features"]:
-        assert col in pool.columns
-    # no history at all -> an empty pool (final_predictions surfaces the error)
-    assert predict_extras.champion_history(2022).empty
+    assert predict_extras.past_seasons(2022).empty
 
 
-def _champion_pool(seasons=(2022, 2023), champion="AAA"):
-    frames = []
-    for year in seasons:
-        feats = predict_extras.build_features(
-            predict_extras._champion_history_frame(_race_season_raw(year, champion)))
-        feats = predict_extras.add_championship_columns(feats, year, 4, complete=True)
-        feats["season"] = year
-        frames.append(feats)
-    return pd.concat(frames, ignore_index=True)
+def test_past_seasons_derive_the_milestones_the_race_files_do_not_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(f1_common, "DATA_DIR", tmp_path)
+    race = _race_season_raw(2023, rounds=2)
+    second = race["round"] == 2
+    race.loc[~second & (race["driver"] == "CCC"), "points"] += 1  # the fastest lap's bonus point
+    race.loc[second & race["driver"].isin(["DDD", "EEE"]), "status"] = "Retired"
+    race.loc[second & (race["driver"] == "FFF"), "status"] = "Did not start"  # classified last
+    race.to_csv(tmp_path / "season_2023.csv", index=False)
+    race.assign(quali_pos=race["grid"], sprint_quali_delta=np.nan).to_csv(
+        tmp_path / "quali_season_2023.csv", index=False)
+    pool = predict_extras.past_seasons(2024)
+    found = {m: list(zip(*pool.loc[pool[m] == 1, ["round", "driver"]].to_numpy().T))
+             for m in ("fastest_lap", "first_dnf")}
+    assert found == {"fastest_lap": [(1, "CCC")], "first_dnf": [(2, "EEE")]}  # nobody retired in round 1
 
 
-def test_champion_train_model_trains_on_the_pool_not_the_target_season():
-    pool = _champion_pool()
-    # the target season claims a different (wrong) champion on its own rows —
-    # the champion model must ignore them entirely and train on the pool
-    target = predict_extras.add_championship_columns(_title_features(), 2024, 3,
-                                                      complete=True)
-    model, train, used, tuned = predict_extras.train_model(target, 2, "champion",
-                                                           history=pool)
-    assert "season" in train.columns   # the pool, never the target frame
-    assert len(train) == len(pool)     # every pool row has a finish
-    assert "team_id" not in used        # no cross-season categorical codes
-    assert tuned is None
-    with pytest.raises(ValueError):
-        predict_extras.train_model(target, 2, "champion", history=None)
-    with pytest.raises(ValueError):
-        predict_extras.train_model(target, 2, "champion", history=pd.DataFrame())
+@pytest.mark.parametrize("year", [2025, 2026])
+def test_the_derived_milestones_match_the_stored_ones(year, tmp_path, monkeypatch):
+    """The seasons that have a milestone CSV check how the others are derived."""
+    stored = pd.read_csv(f1_common.DATA_DIR / f"extras_season_{year}.csv", dtype={"driver_number": str})
+    for name in ("season", "quali_season"):
+        file = f"{name}_{year}.csv"
+        (tmp_path / file).write_bytes((f1_common.DATA_DIR / file).read_bytes())
+    monkeypatch.setattr(f1_common, "DATA_DIR", tmp_path)
+    key = ["round", "driver_number"]
+    both = stored.merge(predict_extras._bundled_milestones(year), on=key, suffixes=("", "_derived"))
+    assert len(both) == len(stored)
+    for milestone in ("pole", "winner", "dnf"):
+        assert (both[milestone] == both[f"{milestone}_derived"]).all()
+    # several cars can go out together; one of them is named
+    assert (both.loc[both["first_dnf_derived"] == 1, "first_dnf"] == 1).all()
+    assert (both.groupby("round")["first_dnf"].max() == both.groupby("round")["first_dnf_derived"].max()).all()
 
 
-def test_champion_backtest_and_final_prediction():
-    pool = _champion_pool()
-    # a completed synthetic 2025 season, again dominated by one driver
-    raw = _race_season_raw(2025, champion="AAA", rounds=4,
-                           drivers=("AAA", "BBB", "CCC", "DDD"))
-    target = predict_extras.build_features(
-        predict_extras._champion_history_frame(raw))
-    target = predict_extras.add_championship_columns(target, 2025, 4, complete=True)
+def test_champion_backtest_and_final_prediction(tmp_path, monkeypatch):
+    monkeypatch.setattr(f1_common, "DATA_DIR", tmp_path)
+    for year in (2023, 2024, 2025):
+        _bundle(tmp_path, year, champion="AAA", rounds=8)
+    target = predict_extras.build_features(predict_extras._bundled_milestones(2025))
+    target = predict_extras.add_championship_columns(target, 2025, 8, complete=True)
+    history = predict_extras.past_seasons(2025)
 
-    records = predict_extras.backtest_records(target, 2, milestone="champion",
-                                              history=pool)
-    assert [rec["round"] for rec in records] == [3, 4]
+    records = predict_extras.backtest_records(target, milestone="champion", history=history)
+    # the first rounds have no leader worth the name
+    assert [rec["round"] for rec in records] == [6, 7, 8]
     for rec in records:
-        assert rec["actual"] == "AAA"           # the completed season's champion
-        assert rec["baseline"] == "AAA"        # the points leader
-        assert rec["train_rounds"] == 8        # 2 pool seasons x 4 rounds
-        assert rec["hit"] in (0.0, 1.0)         # a complete season -> scored
+        assert rec["actual"] == rec["baseline"] == rec["picks"] == "AAA"
+        assert rec["hit"] == rec["base"] == 1.0
 
-    pred = predict_extras.final_predictions(target, 4, milestone="champion",
-                                            history=pool)
-    assert "error" not in pred
-    assert pred["actual"] == ["AAA"]
-    assert pred["top1"] == "AAA"
-    assert len(pred["table"]) == 4              # every entrant is scored
-    assert pred["table"]["probability"].between(0.0, 1.0).all()
-    assert pred["train_rounds"] == 8
-
-    # without history the run surfaces a clean error, not a crash
-    failed = predict_extras.final_predictions(target, 4, milestone="champion",
-                                              history=None)
-    assert "error" in failed
+    pred = predict_extras.final_predictions(target, 8, milestone="champion", history=history)
+    assert pred["actual"] == ["AAA"] and pred["top1"] == "AAA"
+    assert len(pred["table"]) == 6  # every entrant is scored
+    assert pred["table"]["probability"].sum() == pytest.approx(1)
 
 
 # --- race lap facts (official classification, no live timing) ------------------
@@ -584,7 +402,7 @@ def _stub_sessions(monkeypatch, quali_positions):
     index = ["1", "44", "16", "4"]
     quali = pd.DataFrame({"Position": quali_positions}, index=index)
     race = pd.DataFrame({
-        "Position": [1.0, 2.0, 3.0, np.nan],  # car 4 did not start
+        "Position": [1.0, 2.0, 3.0, 4.0],  # car 4 did not start, and is classified last all the same
         "GridPosition": [1.0, 2.0, 3.0, 4.0],
         "Points": [25.0, 18.0, 0.0, 0.0],
         "Status": ["Finished", "Lapped", "Retired", "Did not start"],
@@ -613,6 +431,7 @@ def test_load_completed_round_builds_labels_without_lap_data(monkeypatch):
     assert frame.index[frame["fastest_lap"] == 1].tolist() == ["BBB"]
     # the DNS car has the fewest laps but never retired from the race
     assert frame.index[frame["first_dnf"] == 1].tolist() == ["CCC"]
+    assert frame.index[frame["dnf"] == 1].tolist() == ["CCC"]
 
 
 def test_load_completed_round_waits_for_the_quali_classification(monkeypatch):
@@ -628,16 +447,41 @@ def _bundled_rounds(year, rounds):
     return predict_extras.build_features(data[data["round"] <= rounds])
 
 
-@pytest.mark.parametrize("milestone", ["pole", "fastest_lap"])
-def test_the_backtest_opens_with_the_previous_season(milestone):
-    """The season's first rounds, too few to learn from alone, are predicted
-    with the previous season; the later ones exactly as before."""
-    features, opener = _bundled_rounds(2026, 4), _bundled_rounds(2025, 4)
-    alone = predict_extras.backtest_records(features, 2, milestone=milestone)
-    assert [r["round"] for r in alone] == [3, 4]
-    records = predict_extras.backtest_records(features, 2, milestone=milestone, opener=opener)
-    assert [r["round"] for r in records] == [1, 2, 3, 4]
-    assert [r["with_previous"] for r in records] == [True, True, False, False]
-    assert records[2:] == alone
-    model, train, used, _ = predict_extras.train_model(features, 1, milestone, previous=opener)
-    assert sorted(train["round"].unique()) == [-999, -998, -997, -996]
+@pytest.mark.parametrize("milestone", sorted(EXPECTED_MILESTONES - {"champion"}))
+def test_the_backtest_learns_only_from_what_came_before(milestone):
+    """Round 1 is predicted from the earlier seasons alone, and what happens in
+    a round never changes its own prediction or an earlier one."""
+    features, history = _bundled_rounds(2026, 5), predict_extras.past_seasons(2026)
+    records = predict_extras.backtest_records(features, milestone=milestone, history=history)
+    sprint = milestone.startswith("sprint_")
+    assert [r["round"] for r in records] == ([2, 4, 5] if sprint else [1, 2, 3, 4, 5])
+    assert predict_extras.backtest_records(features, 3, milestone, history) == records[1 if sprint else 3:]
+
+    last = features["round"] == 5
+    changed = features.copy()
+    for column in ("finish", "points", "sprint_finish", "winner", "podium", "fastest_lap", "first_dnf",
+                   "dnf", "sprint_win"):
+        changed.loc[last, column] = features.loc[last, column].to_numpy()[::-1]
+    changed.loc[last, "status"] = features.loc[last, "status"].to_numpy()[::-1]
+    again = predict_extras.backtest_records(changed, milestone=milestone, history=history)
+    assert [(r["picks"], r["pick_proba"]) for r in again] == [(r["picks"], r["pick_proba"]) for r in records]
+
+
+@pytest.mark.parametrize("milestone", ["pole", "sprint_pole", "sprint_win"])
+def test_every_entrant_is_a_candidate_before_qualifying(milestone):
+    features, history = _bundled_rounds(2026, 5), predict_extras.past_seasons(2026)
+    last = features["round"] == 5
+    features.loc[last, ["grid", "quali_pos", "quali_delta", "quali_time", "finish",
+                        "sprint_quali_pos", "sprint_quali_delta", "sprint_finish"]] = np.nan
+    features.loc[last, ["pole", "sprint_pole", "sprint_win"]] = 0
+    pred = predict_extras.final_predictions(features, 5, milestone, history)
+    assert len(pred["table"]) == last.sum() and pred["hit"] is None
+    assert pred["table"]["probability"].sum() == pytest.approx(1)
+
+
+def test_nothing_to_learn_from_is_an_error_not_a_crash():
+    features = _bundled_rounds(2026, 1)
+    assert "no training data" in predict_extras.final_predictions(features, 1, "winner")["error"]
+    assert "sprint weekends only" in predict_extras.final_predictions(features, 1, "sprint_win")["error"]
+    record, = predict_extras.backtest_records(features, milestone="winner")
+    assert np.isnan(record["hit"]) and record["picks"] is None

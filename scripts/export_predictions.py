@@ -79,7 +79,7 @@ import predict_race
 import webapp_common
 
 #: Bump when a field is renamed, removed or changes meaning.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 PROFILE = "fast"
 DECIMALS = 4  # enough to reproduce every displayed number; keeps files small
 
@@ -378,7 +378,7 @@ def championship_payload(features, data, year, schedule, championship, *, rnd,
 # --- milestones ---------------------------------------------------------------
 
 def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, colors=None,
-                   shared=None, opener=None):
+                   shared=None):
     """The JSON document for one milestone; rnd=None means the next round.
     None when the round has nothing to score, such as a race milestone while
     the qualifying results are not published yet."""
@@ -396,13 +396,12 @@ def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, c
         features = predict_extras.add_championship_columns(
             features, year, int(schedule["RoundNumber"].max()),
             predict_extras.season_complete(year, schedule))
-    # before the backtest, which cannot handle a round without candidates
-    pred = predict_extras.final_predictions(features, target, PROFILE, milestone, history)
+    pred = predict_extras.final_predictions(features, target, milestone, history)
     if "error" in pred:
         print(f"{milestone}, round {target}: {pred['error']}")
         return None
     records = season_backtest(shared, mode, lambda: predict_extras.backtest_records(
-        features, predict_extras.MIN_TRAIN_ROUNDS, PROFILE, milestone, history, opener))
+        features, milestone=milestone, history=history))
     summary = None
     if records:
         frame = pd.DataFrame(records)
@@ -435,9 +434,9 @@ def extras_payload(data, year, schedule, milestone, *, rnd=None, history=None, c
         "backtest": {"summary": summary, "rounds": records},
         "importance": predict_extras.importance_frame(pred)[["feature", "importance"]]
         .to_dict("records"),
-        "training": training_info(
-            predict_extras, train_rounds=pred["train_rounds"],
-            dataset_rounds=features["round"].nunique(), dataset_rows=len(features)),
+        "training": {"train_rounds": pred["train_rounds"],
+                     "first_season": year if history is None or history.empty else int(history["season"].min()),
+                     "dataset_rounds": features["round"].nunique(), "dataset_rows": len(features)},
     })
 
 
@@ -720,9 +719,7 @@ def export_extras(out, year=None, rounds=None):
     """`latest` and `next` map each milestone to its file, or to null."""
     year, schedule, data = load_season(predict_extras, year)
     colors = season_colors(year)
-    history = predict_extras.champion_history(year)
-    # the backtest's first rounds learn from the season before
-    opener = predict_extras.previous_season(year)
+    history = predict_extras.past_seasons(year)
     completed = set(data["round"])
     sprints = set(data.loc[data["sprint_quali_pos"].notna(), "round"])
     payloads, latest, upcoming = [], {}, {}
@@ -732,8 +729,7 @@ def export_extras(out, year=None, rounds=None):
 
         def build(rnd):
             payload = extras_payload(data, year, schedule, milestone, rnd=rnd, colors=colors,
-                                     history=history if milestone == "champion" else None,
-                                     shared=shared, opener=opener)
+                                     history=history, shared=shared)
             if payload is not None:
                 payloads.append(payload)
             return payload and file_name(payload)
@@ -744,14 +740,13 @@ def export_extras(out, year=None, rounds=None):
                     build(rnd)
             continue
         eligible = sprints if sprint else completed
-        # the champion model learns from past seasons, so it needs no round before
-        files = [build(rnd) for rnd in predictable(eligible, 0 if milestone == "champion" else 1)]
+        files = [build(rnd) for rnd in sorted(int(rnd) for rnd in eligible)]
         latest[milestone] = files[-1] if files else None
         rnd = (next_sprint(schedule) if sprint
                else next_round(predict_extras, data, year, schedule, milestone=milestone))
         upcoming[milestone] = build(rnd) if rnd is not None else None
     return write_export(out / "extras", payloads, None if rounds else latest,
-                        None if rounds else upcoming, year, 2)
+                        None if rounds else upcoming, year, 1)
 
 
 def next_sprint(schedule):

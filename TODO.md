@@ -9,7 +9,6 @@
 - [ ] **Learned ensemble weights** — replace the fixed 50/50 gain-or-anchor/direct blend with weights learned from strictly out-of-fold backtest predictions. Compare against the simple average to make sure the extra flexibility earns its keep.
 - [ ] **Monotonic constraints** — `HistGradientBoosting` accepts `monotonic_cst`: a worse grid slot should never improve the predicted finish, worse quali form never help. Cheap to try against the current unconstrained fits.
 - [ ] **Safety-car / red-flag conditions** — per-round flag for SC/VSC/red-flag incidents (derivable from `status`); chaos races are where the models most likely mispredict.
-- [ ] **Calibrated milestone probabilities** — the extras classifiers currently expose raw `predict_proba` scores. Fit a strictly walk-forward sigmoid or isotonic calibrator, report Brier score and log loss alongside hit rate, and add a reliability plot to check whether a 70% pick really wins about 70% of the time.
 - [ ] **Backtest confidence and significance** — bootstrap rounds (or use paired per-round differences) to put intervals around MAE, rank correlation and hit-rate improvements over the baselines. This would make small-sample gains, especially for sprint milestones, easier to distinguish from luck.
 
 ## Data / features
@@ -18,7 +17,8 @@
 - [ ] Telemetry-derived features — top speed / sector-time deltas from practice laps (fastf1 telemetry).
 - [ ] Pit-stop / strategy features for the race pipeline (stop counts, pit-lane times).
 - [ ] Track-specific driver/team history — career quali/race record at the same circuit (some drivers and teams consistently out- or under-perform their season form at particular tracks).
-- [ ] **Backfill the extras bundle** — the extras CSVs only cover 2025–2026 (lap data costs ~25–30 API calls/round); collect 2018–2024 offline with `--wait-on-limit` and bundle them, so the extras backtest spans regulation eras like the race pipeline's does.
+- [ ] **Exact milestones for 2018-2024** — the milestone models derive those seasons from the race files, which miss the fastest lap of 2018 and of 15 later races and name one car where several retired first together; the official classification (Jolpica) has both.
+- [ ] **Sharper pole milestone** — the qualifying pipeline's blended pick was on pole in 38% of 2023-2026 against the milestone's 33%, though it was behind on 2019-2022 (37% vs 39%); feeding its projection to the milestone model is untested.
 - [ ] **Qualifying-segment features** — retain Q1/Q2/Q3 best times, elimination stage and improvement between segments for pre-race models, rather than reducing qualifying to final position and one best lap.
 - [ ] **Team development trends** — measure changes in each team's pace relative to the field over rolling windows, not just its results. A sustained midfield jump after an upgrade can be hidden by one unlucky finish.
 

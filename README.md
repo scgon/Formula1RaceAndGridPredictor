@@ -33,6 +33,7 @@ The app and the CLI both use the same shared data-loading and training logic, so
 │   ├── retirements.py             # retirement odds for the race pipeline
 │   ├── predict_grid.py            # qualifying/grid pipeline
 │   ├── predict_championship.py    # championship standings pipeline
+│   ├── milestone_odds.py          # the models behind the milestones
 │   ├── predict_extras.py          # milestone pipeline
 │   ├── predict_fantasy.py         # fantasy scoring, prediction and lineup optimizer
 │   ├── predict_custom_race.py     # hypothetical race from a user-supplied grid
@@ -243,7 +244,7 @@ Common flags:
 --first-backtest-season YEAR            # championship backtest scope (default: auto)
 --milestone {pole,winner,podium,first_dnf,fastest_lap,sprint_pole,sprint_win,champion}
 --budget MILLIONS                       # fantasy salary cap (default: 100)
---model {fast,optimized}
+--model {fast,optimized}              # not the milestones
 --models {both,gain,direct,blend}      # race pipeline
 --models {both,anchor,direct,blend}    # grid pipeline
 --models {both,remaining,direct,blend} # championship pipeline
@@ -268,7 +269,7 @@ session and always trains both models):
 --circuit NAME           # circuit label (default: the round's event name)
 --grid "VER,PIA,..."     # qualifying order as driver codes (default: the round's real grid)
 --min-train-rounds N
---model {fast,optimized}
+--model {fast,optimized}              # not the milestones
 --no-model-cache
 -q, --quiet
 -v, --verbose
@@ -341,11 +342,28 @@ Supported milestones:
 - sprint_win
 - champion
 
-Each milestone has its own classifier and its own feature set. The final prediction is the driver with the highest predicted probability for the selected target. A podium has three right answers, so that model names its three best drivers and is scored by how many of them finished on the podium, against the top three in qualifying scored the same way.
+Each milestone has its own small model (`pipelines/milestone_odds.py`). It scores the drivers of a session against each other, so their chances add up to one winner, and learns from every bundled season since 2018. The final prediction is the driver with the best chance. A podium has three right answers, so that model names its three best drivers and is scored by how many of them finished on the podium, against the top three in qualifying scored the same way.
 
 The pipeline stores its own season CSVs (`data/extras_season_*.csv`) because race-lap data and retirement/fastest-lap definitions are not part of the two main season bundles.
 
-The championship model is the one season-level target: it scores every driver's chance of winning the driver title from the standings before the round (points including the era's sprint points, championship position, gap to the leader) plus form, reliability and practice-pace signals. Because a season's champion is only known once the season ends, it never trains on the target season's own rounds — instead it trains on every bundled earlier season (`data/season_*.csv`, 2018+), so its backtest over a completed season is a genuine out-of-sample review and it can also predict before qualifying runs (the standings already exist). Its naive baseline is the current championship leader.
+For the seasons before those files start, the milestones are derived from the race and qualifying files.
+
+The championship model is the one season-level target: it plays out the races left from the standings before the round (points including the era's sprint points) and each driver's recent points. It can also predict before qualifying runs (the standings already exist). Its naive baseline is the current championship leader.
+
+How often the pick was right in 2023-2026, seasons that had no part in designing the models:
+
+| Milestone | Rounds | Model | Naive rule | Chance given to the pick |
+| --- | --- | --- | --- | --- |
+| Pole | 93 | 33% | 31% | 39% |
+| Winner | 93 | 65% | 60% | 57% |
+| Podium (drivers right) | 93 | 67% | 64% | 65% |
+| First retirement | 83 | 6% | 8% | 8% |
+| Fastest lap | 86 | 26% | 29% | 30% |
+| Sprint pole | 24 | 33% | 33% | 42% |
+| Sprint winner | 24 | 67% | 67% | 59% |
+| Champion (from round 6) | 73 | 81% | 79% | 89% |
+
+None of these differences is larger than luck could explain: the naive rules are hard to beat, and who retires first is close to a draw. What the models add is a chance for every driver. `python experiments/milestone_models/compare.py` measures it again in about ten seconds.
 
 ### 5) Fantasy optimizer (`pipelines/predict_fantasy.py`)
 
@@ -377,13 +395,13 @@ The project supports two model profiles:
 - `fast` — fixed hyperparameters, quick and deterministic
 - `optimized` — randomized tuning over a seeded search space before fitting each final model
 
-For the race and grid models, tuning minimizes pooled MAE across rolling validation folds. For the championship pipeline, tuning minimizes pooled MAE over leave-one-season-out folds (the fold key is the season year). For the milestone pipeline, tuning minimizes pooled log loss. The custom-race model minimizes pooled MAE like the race pipeline, but with a bounded search window (4 splits, 40 training rounds) because its training pool spans every earlier season.
+For the race and grid models, tuning minimizes pooled MAE across rolling validation folds. For the championship pipeline, tuning minimizes pooled MAE over leave-one-season-out folds (the fold key is the season year). The milestone models have nothing to tune, so that pipeline has no profile. The custom-race model minimizes pooled MAE like the race pipeline, but with a bounded search window (4 splits, 40 training rounds) because its training pool spans every earlier season.
 
 The fast profile is the default. The optimized profile is slower but often yields better backtest performance. When no candidate beats the fast defaults clearly, the model falls back to the fast hyperparameters.
 
-All models are built with `HistGradientBoostingRegressor` or `HistGradientBoostingClassifier`, and the project keeps the fit deterministic with a fixed `random_state` and stable data ordering.
+The models are built with `HistGradientBoostingRegressor`, except the milestones' (small softmax models in NumPy), and the project keeps the fit deterministic with a fixed `random_state` and stable data ordering.
 
-Every model is fit through `f1_common.train_or_load`, which reuses an identical previously fitted model from `cache/models/` instead of retraining — the optimized profile benefits most, since its per-fit hyperparameter search is skipped too. The models are seeded and deterministic, so a cache hit returns exactly the model a fresh fit would have produced; any change to the data, features or model constants changes the cache key and retrains. Pass `--no-model-cache` to retrain from scratch.
+Every other model is fit through `f1_common.train_or_load`, which reuses an identical previously fitted model from `cache/models/` instead of retraining — the optimized profile benefits most, since its per-fit hyperparameter search is skipped too. The models are seeded and deterministic, so a cache hit returns exactly the model a fresh fit would have produced; any change to the data, features or model constants changes the cache key and retrains. Pass `--no-model-cache` to retrain from scratch.
 
 ## Feature sets and project logic
 
@@ -412,10 +430,11 @@ Championship pipeline features (drivers; a reduced set without the driver-specif
 
 Milestone features vary by target:
 
-- pole model: day-before-qualifying style information set
-- race winner / podium / first retirement / fastest lap: pre-race data plus reliability and milestone history
-- sprint-pole and sprint-win models: sprint-weekend chronology and sprint prior performance
-- championship model: title standings state (corrected points, position, gap to the leader, rounds remaining) plus driver form, reliability and practice pace
+- pole and sprint pole: FP1/FP2 pace and recent qualifying, the driver's and the team's
+- race winner / podium / fastest lap: grid, gap to pole and recent races, the driver's and the team's
+- first retirement: the race pipeline's retirement odds
+- sprint winner: the winner's inputs, from the sprint's own qualifying
+- championship model: title points, races left and recent points
 - fantasy model: shifted driver/team fantasy scoring form, practice and qualifying pace, sprint results, points, and DNF rate; the optimizer enforces five drivers, two constructors, and one DRS booster under the cap
 
 Custom race features are the pre-race subset a hypothetical grid can carry:
@@ -591,7 +610,7 @@ The project includes a `TODO.md` with the active backlog, including ideas such a
 - ensembling the gain/anchor and direct models (done: blended lane — mean of both projections, re-ranked)
 - safety-car and red-flag conditions
 - tyre, telemetry, pit-stop and track-specific history features
-- backfilling the extras bundle so its backtest spans regulation eras
+- backfilling the extras bundle, so the milestones of earlier seasons need not be derived
 - prediction history, season scoreboards and CSV downloads in the app
 - shareable run state and a settings-keyed run cache
 - generating the notebooks from the pipeline modules

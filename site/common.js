@@ -1,6 +1,6 @@
 // Shared by every page: drawing helpers, charts, tables and the page loader.
 // The data is written by scripts/export_predictions.py.
-const SCHEMA = 4;
+const SCHEMA = 5;
 
 /** A readable name for every feature any of the models can report. */
 const FEATURES = {
@@ -19,16 +19,11 @@ const FEATURES = {
   team_fp3_race_pace_delta: "Team's long-run pace in final practice",
   fp12_best_delta: "Best lap in early practice",
   fp12_race_pace_delta: "Long-run pace in early practice",
-  fp12_laps: "Laps driven in early practice",
   team_fp12_best_delta: "Team's best lap in early practice",
   team_fp12_race_pace_delta: "Team's long-run pace in early practice",
   sprint_quali_pos: "Sprint qualifying position",
   sprint_quali_delta: "Sprint qualifying gap to pole",
-  sprint_quali_pos_last: "Last sprint qualifying position",
-  sprint_quali_form_season: "Sprint qualifying this season",
   sprint_finish: "Sprint finish",
-  sprint_finish_last: "Last sprint finish",
-  sprint_form_season: "Sprint finishes this season",
   sprint_gain: "Places gained in the sprint",
   quali_pos_last: "Last qualifying position",
   quali_form_3: "Driver's last three qualifyings",
@@ -42,12 +37,6 @@ const FEATURES = {
   team_form_season: "Team's season so far",
   driver_points_before: "Driver's points",
   team_points_before: "Team's points",
-  driver_wins_before: "Driver's wins",
-  driver_podiums_before: "Driver's podiums",
-  driver_fl_before: "Driver's fastest laps",
-  driver_dnf_last: "Retired from the last race",
-  driver_dnf_rate_season: "How often the driver retires",
-  team_dnf_rate_season: "How often the team retires",
   driver_dnf_rate: "How often the driver retires",
   driver_fantasy_form_3: "Driver's last three fantasy scores",
   driver_fantasy_form_season: "Driver's fantasy scores this season",
@@ -57,7 +46,6 @@ const FEATURES = {
   h2h_race_season: "Race results against teammate",
   h2h_quali_season: "Qualifying against teammate",
   rounds_before: "Races driven this season",
-  round: "Races into the season",
   rounds_done: "Races run",
   rounds_remaining: "Races left",
   points_so_far: "Points so far",
@@ -82,12 +70,15 @@ const FEATURES = {
   team_finish_avg: "Team's average finish",
   team_dnf_rate: "How often the team retires",
   champ_points_before: "Championship points",
-  champ_standing_before: "Place in the championship",
-  champ_gap_before: "Gap to the championship leader",
-  team_title_points_before: "Team's championship points",
   circuit_type_id: "Type of circuit",
   team_id: "Team",
   driver_id: "Driver",
+  quali_form: "Driver's recent qualifying",
+  team_quali_form: "Team's recent qualifying",
+  race_form: "Driver's recent races",
+  team_race_form: "Team's recent races",
+  points_form: "Points in recent races",
+  retire_odds: "Retirement odds",
 };
 
 // --- small helpers -----------------------------------------------------------

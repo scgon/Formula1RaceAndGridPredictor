@@ -1,5 +1,5 @@
 // The milestones page: all eight calls at a glance, or one of them in full.
-import { asphalt, callChart, callPointsChart, color, driverTag, earlyRounds, footer, h, build, importance, linkSwitch, openIndex, percent, plural,
+import { asphalt, callChart, callPointsChart, color, driverTag, footer, h, build, importance, linkSwitch, openIndex, percent, plural,
   POINTS, pointsChart, rulesLink, show, start, table, td, th, total } from "./common.js";
 
 // `points` is the colour class of a milestone the points rules cover
@@ -110,7 +110,8 @@ function chances(data) {
       data.actual?.includes(d.driver) && h("span", { class: "right" }, "✓ came true"))]));
   return h("div", null, bars(data.drivers.slice(0, 10)),
     data.drivers.length > 10 && h("details", null, h("summary", null, `${data.drivers.length - 10} more drivers`), bars(data.drivers.slice(10))),
-    h("p", { class: "quiet", style: { marginTop: "1rem" } }, "Each driver is scored on their own, so the chances don't add up to 100%."));
+    h("p", { class: "quiet", style: { marginTop: "1rem" } }, data.picks.length > 1
+      ? "Three drivers finish on the podium, so the chances add up to 300%." : "One driver gets it, so the chances add up to 100%."));
 }
 
 function verdict(data) {
@@ -136,7 +137,6 @@ function record(data) {
   const several = data.picks.length > 1; // the podium: hit and base are the share of three picks that was right
   const count = (rate, of = scored) => `${Math.round(rate * of)} of ${of}`;
   const readout = h("p", { class: "readout" }, "Point at or tap a dot to read the call.");
-  const early = earlyRounds(data, rounds, "rounds").trim();
   const given = rounds.filter((r) => r.hit !== null && r.pick_proba !== null).map((r) => r.pick_proba);
   const average = given.reduce((sum, p) => sum + p, 0) / given.length;
   // the nth pick of each round: one row of dots per pick
@@ -155,7 +155,6 @@ function record(data) {
         : `The model picked right in ${count(summary.hit_rate)} rounds, and the simple rule in ${count(summary.baseline_hit_rate)}. `
           + `The right driver was among its three favourites in ${count(summary.top3_hit_rate)}.`)
       : h("p", null, "None of this season's calls can be scored until the title is decided."),
-    early && h("p", { class: "quiet" }, early),
     // one title makes one outcome, and a few rounds prove nothing
     data.milestone !== "champion" && given.length >= 6 && Math.abs(average - summary.hit_rate) >= 0.1 && h("p", null,
       `It gave its picks a ${percent(average)} chance on average but was right ${percent(summary.hit_rate)} of the time, so read its chances as `
@@ -175,6 +174,14 @@ function record(data) {
           td(r.baseline ? tags(data, split(r.baseline), split(r.actual)) : "–"),
           td(r.actual ? tags(data, split(r.actual)) : "–"),
           points && td(r.hit === null ? "–" : callPoints(r), true)))))]);
+}
+
+/** What the model learned from, for the footer. */
+function learnedFrom({ milestone, season, training: { train_rounds: rounds, first_season: first } }) {
+  if (milestone === "champion") return "The rest of the season is played out from the standings and each driver's recent points.";
+  if (milestone === "first_dnf") return "The chances share out the retirement odds of the race page.";
+  // the sprint models learn from Grand Prix weekends too
+  return `Trained on ${plural(rounds, milestone.startsWith("sprint_") ? "Grand Prix or sprint session" : "race")} from ${first} to ${season}.`;
 }
 
 async function detail(files, key) {
@@ -202,9 +209,7 @@ async function detail(files, key) {
     pointsSection(data),
     data.importance.length > 0 && importance({ "": data.importance },
       "How much worse the chances fit what happened when one piece of information is scrambled (rise in log loss).", 3),
-    footer(files.index, champion
-      ? `Trained on ${plural(data.training.train_rounds, "race")} from earlier seasons.`
-      : `Trained on ${plural(data.training.train_rounds, key.startsWith("sprint_") ? "sprint weekend" : "race")} from ${data.season}.`));
+    footer(files.index, learnedFrom(data)));
 }
 
 start(async () => {

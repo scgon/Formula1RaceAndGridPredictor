@@ -1,61 +1,41 @@
 """Milestone prediction: pole sitter, race winner, race podium, first
 retirement, fastest-lap driver, sprint pole sitter, sprint winner or
-championship winner — ONE small binary classifier per run, selected with
-the CLI --milestone flag or the web-app Milestone selectbox.
+championship winner — ONE small model per run, selected with the CLI
+--milestone flag or the web-app Milestone selectbox.
 
-The selected model scores every driver of the target round with P(driver
-achieves the milestone); the top probability is the predicted driver. A
-podium has three right answers, so there the three best chances are the
-picks, scored by how many of them finished on it (`picks` in TARGETS). The
-pole model uses day-before-quali information only (FP1/FP2, sprint
-qualifying, past qualifying form — the same constraint the grid pipeline
-originally used), so it never needs the target round's qualifying and runs
-in three modes: "post" reviews a completed round, "pre" predicts after
-qualifying (the pole flag is known, so the call is scored) and "prequali"
-predicts before qualifying — entrants come from practice (or the last
-completed round) and the quali columns stay unknown. The race milestone
-models (winner / podium / first retirement / fastest lap) use the pre-race
-information set (grid, FP1-FP3, sprint results, form and reliability —
-the same as the race pipeline) and require qualifying to have happened.
-The sprint models (sprint pole / sprint winner) use pre-sprint-qualifying
-information (FP1, past sprint and quali form) and pre-sprint-race
-information (FP1 plus the sprint quali result) respectively, and exist on
-sprint weekends only — their targets are derived from the stored
-sprint_quali_pos / sprint_finish columns, so no CSV schema change. Both
-sprint sessions happen before the weekend's Grand Prix qualifying, so the
-sprint models also run in prequali mode there (sprint results merge into
-the pre-quali frame once those sessions have run, so a post-sprint-quali
-call is already scored). The first-retirement and fastest-lap targets are
-derived from the laps-completed and fastest-lap-rank fields of the official
-race classification (Jolpica/Ergast), which neither of the other two
-pipelines stores, so this pipeline keeps its own season CSV
-(extras_season_{year}.csv); the podium target is derived from the stored
-finish column (classified top three), like the sprint targets.
+The selected model gives every driver of the target round a chance to achieve
+the milestone; the best chance is the predicted driver. A podium has three
+right answers, so there the three best chances are the picks, scored by how
+many of them finished on it (`picks` in TARGETS). The models themselves are in
+milestone_odds: they score the drivers of one session against each other, so
+the chances add up to one winner (three podium places), and learn from every
+bundled season (past_seasons).
 
-The championship model is the one season-level target: it scores every
-driver's chance of winning the season's DRIVER championship from the title
-standings before the round (points incl. sprint points, standing, gap to
-the leader) plus form, reliability and practice-pace signals. Its label is
-only known once a season ends, so it trains CROSS-SEASON: champion_history
-builds the pool from every bundled race season before the target year
-(data/season_*.csv — the race CSVs cover 2018+ and store everything the
-champion features need), never from the target season's own rounds
-(reviewing a completed season still trains only on seasons before it — no
-hindsight leakage; an in-progress season's snapshots carry no label at
-all). The standings exist before qualifying, so this model also runs in
-prequali mode; its naive baseline is the current points leader.
+What a model may know follows the weekend. The pole model uses day-before-quali
+information only (FP1/FP2 and past qualifying form), so it never needs the
+target round's qualifying and runs in three modes: "post" reviews a completed
+round, "pre" predicts after qualifying (the pole flag is known, so the call is
+scored) and "prequali" predicts before qualifying — entrants come from practice
+(or the last completed round). The winner, podium and fastest-lap models use
+the grid, the gap to pole and race form; the first retirement uses the
+retirement odds of the race pipeline; all four need qualifying to have
+happened. The sprint models are the pole and winner models for the sprint
+weekend's own sessions, which run before the Grand Prix qualifying: sprint pole
+knows FP1 and past form, sprint winner also the sprint grid.
 
-These are classifiers, not regressors, so the pipelines use the classifier
-twins of the shared f1_common machinery (make_classifier / tune_classifier,
-pooled cross-validated log loss instead of MAE); only the
-permutation-importance helpers stay local to this module, because they
-score predict_proba instead of predict.
+The first-retirement and fastest-lap targets are derived from the laps-completed
+and fastest-lap-rank fields of the official race classification (Jolpica/Ergast),
+which neither of the other two pipelines stores, so this pipeline keeps its own
+season CSV (extras_season_{year}.csv, 2025 onwards). For the seasons before that
+past_seasons derives the milestones from the race and qualifying CSVs.
 
-Like the order pipelines, driver history is keyed on the driver code (a
-mid-season substitution starts fresh), the feature sets carry the rolling
-teammate head-to-head margins, the rookie `rounds_before` experience
-counter and the circuit-type categorical, and the training fits weight
-recent rounds higher (recency_sample_weights).
+The championship milestone plays out the season's remaining races from the title
+standings before the round (points incl. sprint points) and each driver's recent
+points. Its label is only known once a season ends; its naive baseline is the
+current points leader.
+
+Driver history is keyed on the driver code: a mid-season substitution starts
+fresh.
 """
 
 import argparse
@@ -68,6 +48,7 @@ from fastf1.ergast import Ergast
 from fastf1.exceptions import DataNotLoadedError
 
 import f1_common as common
+import milestone_odds
 
 MIN_TRAIN_ROUNDS = common.MIN_TRAIN_ROUNDS
 PRACTICE_BUFFER = timedelta(hours=2)
@@ -100,227 +81,18 @@ RAW_COLUMNS = [
     "fastest_lap",
 ] + FP12_COLS + FP_COLS + SPRINT_QUALI_COLS + SPRINT_RACE_COLS
 
-# Classifier hyperparameters live in f1_common now (the make_classifier twin
-# of its model factory); the alias keeps the old module surface.
-CLASSIFIER_FAST_PARAMS = common.CLASSIFIER_FAST_PARAMS
-
-POLE_FEATURES = [
-    "fp12_best_delta",
-    "fp12_race_pace_delta",
-    "fp12_laps",
-    "team_fp12_best_delta",
-    "team_fp12_race_pace_delta",
-    "sprint_quali_pos",
-    "sprint_quali_delta",
-    "quali_pos_last",
-    "quali_form_3",
-    "quali_form_season",
-    "team_quali_form_3",
-    "team_quali_form_season",
-    "driver_points_before",
-    "team_points_before",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "team_id",
-]
-
-WINNER_FEATURES = [
-    "grid",
-    "quali_delta",
-    "team_quali_delta",
-    "fp_best_delta",
-    "fp_race_pace_delta",
-    "fp_laps",
-    "sprint_quali_pos",
-    "sprint_finish",
-    "sprint_gain",
-    "driver_form_3",
-    "driver_form_season",
-    "driver_last_finish",
-    "team_form_3",
-    "team_form_season",
-    "driver_points_before",
-    "team_points_before",
-    "h2h_race_season",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "driver_wins_before",
-    "team_id",
-]
-
-# The podium model scores every driver's chance of a top-three finish; like
-# the winner model it uses the pre-race information set, plus the driver's
-# podium history (driver_podiums_before).
-PODIUM_FEATURES = [
-    "grid",
-    "quali_delta",
-    "team_quali_delta",
-    "fp_best_delta",
-    "fp_race_pace_delta",
-    "fp_laps",
-    "sprint_quali_pos",
-    "sprint_finish",
-    "sprint_gain",
-    "driver_form_3",
-    "driver_form_season",
-    "driver_last_finish",
-    "team_form_3",
-    "team_form_season",
-    "driver_points_before",
-    "team_points_before",
-    "h2h_race_season",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "driver_podiums_before",
-    "team_id",
-]
-
-FIRST_DNF_FEATURES = [
-    "grid",
-    "quali_delta",
-    "team_quali_delta",
-    "fp_best_delta",
-    "fp_race_pace_delta",
-    "fp_laps",
-    "sprint_quali_pos",
-    "sprint_finish",
-    "sprint_gain",
-    "driver_form_3",
-    "driver_form_season",
-    "driver_dnf_last",
-    "driver_dnf_rate_season",
-    "team_dnf_rate_season",
-    "driver_points_before",
-    "h2h_race_season",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "team_id",
-]
-
-FASTEST_LAP_FEATURES = [
-    "grid",
-    "quali_delta",
-    "team_quali_delta",
-    "fp_best_delta",
-    "fp_race_pace_delta",
-    "fp_laps",
-    "sprint_quali_pos",
-    "sprint_finish",
-    "sprint_gain",
-    "driver_form_3",
-    "driver_form_season",
-    "driver_fl_before",
-    "driver_points_before",
-    "h2h_race_season",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "team_id",
-]
-
-# The sprint models only ever see sprint rounds (train_columns) and score
-# the sprint quali participants of the target round (rows_column). Chronology
-# on a 2026 sprint weekend: FP1 -> sprint quali (Friday), sprint race ->
-# GP qualifying (Saturday), race (Sunday). So sprint pole may use FP1 and
-# past history but NOT this weekend's sprint quali/race results, and sprint
-# win may additionally use this weekend's sprint quali result but NOT the
-# sprint race results or the GP qualifying.
-SPRINT_POLE_FEATURES = [
-    "fp12_best_delta",
-    "fp12_race_pace_delta",
-    "fp12_laps",
-    "team_fp12_best_delta",
-    "team_fp12_race_pace_delta",
-    "quali_pos_last",
-    "quali_form_3",
-    "quali_form_season",
-    "team_quali_form_3",
-    "team_quali_form_season",
-    "sprint_quali_pos_last",
-    "sprint_quali_form_season",
-    "sprint_finish_last",
-    "driver_points_before",
-    "team_points_before",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "team_id",
-]
-
-SPRINT_WIN_FEATURES = [
-    "sprint_quali_pos",
-    "sprint_quali_delta",
-    "fp12_best_delta",
-    "fp12_race_pace_delta",
-    "fp12_laps",
-    "team_fp12_best_delta",
-    "team_fp12_race_pace_delta",
-    "quali_form_3",
-    "quali_form_season",
-    "sprint_quali_pos_last",
-    "sprint_quali_form_season",
-    "sprint_finish_last",
-    "sprint_form_season",
-    "driver_points_before",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "team_id",
-]
-
-# The championship model is the one cross-season target: it does not train
-# on the target season's own rounds at all (see CHAMPION_TARGETS' entry and
-# champion_history below) — the label "this driver won this season's title"
-# only exists once a season is complete, so training on earlier rounds of
-# the same season would be hindsight leakage, and an in-progress season's
-# rounds carry no label at all. Features are the title-standings state
-# before the round (corrected standings: race points plus the era's sprint
-# points, since the stored `points` column is race-session points only)
-# plus the form / reliability / practice-pace signals the race-milestone
-# models share, the rolling teammate head-to-head margins, the rookie
-# experience counter and the track-character categorical. Deliberately no
-# team_id: the pool spans many seasons, and the per-frame categorical codes
-# of eight concatenated seasons would not identify a team consistently.
-# circuit_type_id IS safe across frames: its encoding is fixed
-# (f1_common.CIRCUIT_TYPE_IDS), not factorized per frame.
-CHAMPION_FEATURES = [
-    "round",
-    "rounds_remaining",
-    "champ_points_before",
-    "champ_standing_before",
-    "champ_gap_before",
-    "driver_wins_before",
-    "driver_podiums_before",
-    "driver_form_3",
-    "driver_form_season",
-    "driver_dnf_rate_season",
-    "team_title_points_before",
-    "h2h_race_season",
-    "h2h_quali_season",
-    "rounds_before",
-    "circuit_type_id",
-    "grid",
-    "quali_delta",
-    "fp_best_delta",
-    "fp_race_pace_delta",
-    "fp_laps",
-]
-
 TARGETS = {
     "pole": {
         "label": "Pole position",
         "column": "pole",
         "rows_column": "quali_pos",
-        "train_columns": ("quali_pos",),
         # the pole feature set never includes the target round's
         # qualifying, so this model can also predict a round before its
         # qualifying has run (the race milestones need the grid and cannot)
         "prequali": True,
-        "features": POLE_FEATURES,
+        "features": milestone_odds.QUALI_INPUTS,
+        "model": milestone_odds.PlaceOdds,
+        "options": {"depth": 3},
         "baseline_sort": (("quali_form_season", True), ("driver_number", True)),
         "baseline_note": "best average qualifying position this season",
         "pre_scored": True,
@@ -329,8 +101,8 @@ TARGETS = {
         "label": "Race winner",
         "column": "winner",
         "rows_column": "grid",
-        "train_columns": ("finish", "grid"),
-        "features": WINNER_FEATURES,
+        "features": milestone_odds.RACE_INPUTS,
+        "model": milestone_odds.PlaceOdds,
         "baseline_sort": (("grid", True), ("driver_number", True)),
         "baseline_note": "the driver starting from pole (grid P1)",
     },
@@ -338,8 +110,9 @@ TARGETS = {
         "label": "Race podium",
         "column": "podium",
         "rows_column": "grid",
-        "train_columns": ("finish", "grid"),
-        "features": PODIUM_FEATURES,
+        "features": milestone_odds.RACE_INPUTS,
+        "model": milestone_odds.PlaceOdds,
+        "options": {"depth": 3, "places": 3},
         # three drivers achieve this one, so the model and the baseline
         # each name three (every other milestone has one pick)
         "picks": 3,
@@ -350,8 +123,8 @@ TARGETS = {
         "label": "First retirement",
         "column": "first_dnf",
         "rows_column": "grid",
-        "train_columns": ("finish", "grid"),
-        "features": FIRST_DNF_FEATURES,
+        "features": milestone_odds.RETIREMENT_INPUTS,
+        "model": milestone_odds.FirstOut,
         "baseline_sort": (("driver_dnf_count_before", False), ("driver_form_season", False), ("driver_number", True)),
         "baseline_note": "the driver with the most retirements this season",
     },
@@ -359,8 +132,8 @@ TARGETS = {
         "label": "Fastest lap",
         "column": "fastest_lap",
         "rows_column": "grid",
-        "train_columns": ("finish", "grid"),
-        "features": FASTEST_LAP_FEATURES,
+        "features": milestone_odds.RACE_INPUTS,
+        "model": milestone_odds.PlaceOdds,
         "baseline_sort": (("driver_fl_before", False), ("quali_delta", True), ("driver_number", True)),
         "baseline_note": "most fastest laps this season, then the fastest qualifier",
     },
@@ -368,11 +141,12 @@ TARGETS = {
         "label": "Sprint pole",
         "column": "sprint_pole",
         "rows_column": "sprint_quali_pos",
-        "train_columns": ("sprint_quali_pos",),
         # the sprint sessions happen before the weekend's Grand Prix
         # qualifying, so both sprint models can also predict before it
         "prequali": True,
-        "features": SPRINT_POLE_FEATURES,
+        "features": milestone_odds.QUALI_INPUTS,
+        "model": milestone_odds.PlaceOdds,
+        "options": {"depth": 3},
         "baseline_sort": (("sprint_quali_form_season", True), ("quali_form_season", True), ("driver_number", True)),
         "baseline_note": "best previous sprint-quali form, then best season quali form",
         "pre_scored": True,
@@ -381,9 +155,9 @@ TARGETS = {
         "label": "Sprint winner",
         "column": "sprint_win",
         "rows_column": "sprint_quali_pos",
-        "train_columns": ("sprint_finish",),
         "prequali": True,
-        "features": SPRINT_WIN_FEATURES,
+        "features": milestone_odds.SPRINT_INPUTS,
+        "model": milestone_odds.PlaceOdds,
         "baseline_sort": (("sprint_quali_pos", True), ("driver_number", True)),
         "baseline_note": "the sprint pole sitter (sprint grid P1)",
         "pre_scored": True,
@@ -395,19 +169,17 @@ TARGETS = {
         # loaders default it to 0.0), so the model ranks the full field in
         # post, pre AND prequali modes alike
         "rows_column": "points",
-        # masks the HISTORY pool, not the target frame (season_history)
-        "train_columns": ("finish",),
         # the standings are known before qualifying, so this model also
         # predicts a round whose quali has not run
         "prequali": True,
-        "features": CHAMPION_FEATURES,
+        "features": milestone_odds.TITLE_INPUTS,
+        "model": milestone_odds.TitleRace,
         "baseline_sort": (("champ_points_before", False),
                           ("driver_wins_before", False),
                           ("driver_number", True)),
         "baseline_note": "the current championship leader (most points, then most wins)",
-        # trains on complete seasons BEFORE the target year (champion_history),
-        # never on the target season's own rounds — see CHAMPION_FEATURES
-        "season_history": True,
+        # with hardly a point scored there is no leader to compare with
+        "first_rounds_skipped": MIN_TRAIN_ROUNDS,
     },
 }
 
@@ -423,6 +195,15 @@ def _finished_like(status):
     text = str(status)
     return (text == "Finished" or text == "Lapped" or text == "Disqualified"
             or text.startswith("+"))
+
+
+#: The results give these cars a place too, but they were never in the race.
+NOT_STARTED = ("Did not start", "Withdrew")
+
+
+def _retired(finish, status):
+    """Whether a car dropped out during the race."""
+    return bool(pd.notna(finish) and str(status) not in NOT_STARTED and not _finished_like(status))
 
 
 def sprint_quali_features(year, round_number):
@@ -570,8 +351,7 @@ def load_completed_round(year, round_number, event_name):
             quali_pos[str(num)] = float(pos)
     for num in rres.index:
         finish = rres.at[num, "Position"]
-        retired = pd.notna(finish) and not _finished_like(rres.at[num, "Status"])
-        if retired:
+        if _retired(finish, rres.at[num, "Status"]):
             dnf_cars[str(num)] = int(laps_done.get(str(num), 0))
     first_dnf_cars = first_retirements(dnf_cars)
 
@@ -587,8 +367,7 @@ def load_completed_round(year, round_number, event_name):
         finish = row["Position"]
         finish = float(finish) if pd.notna(finish) else np.nan
         status = str(row["Status"])
-        # DNS rows (finish NaN) never retired *during* the race
-        dnf = bool(pd.notna(finish) and not _finished_like(status))
+        dnf = _retired(finish, status)
         rows.append({
             "round": round_number,
             "event": event_name,
@@ -715,82 +494,35 @@ def collect_season(year, schedule, refresh=False, rate_limit_wait=None,
 
 
 def build_features(data):
+    """The season's rows with the milestones the CSV does not store and what the
+    naive baselines sort by, all of it from earlier rounds. The inputs of the
+    models are milestone_odds' own: they look back over several seasons."""
     df = data.copy()
     df["driver_number"] = df["driver_number"].astype(str)
     df = df.sort_values(["round", "driver_number"]).reset_index(drop=True)
-    df["team_id"] = pd.factorize(df["team"])[0]
-
-    # round-local team aggregates
-    df["team_quali_delta"] = df.groupby(["round", "team"], sort=False)["quali_delta"].transform("mean")
-    df["team_race_mean"] = df.groupby(["round", "team"], sort=False)["finish"].transform("mean")
-    df["team_race_points"] = df.groupby(["round", "team"], sort=False)["points"].transform("sum")
-    df["team_dnf_mean"] = df.groupby(["round", "team"], sort=False)["dnf"].transform("mean")
-    df["team_quali_mean"] = df.groupby(["round", "team"], sort=False)["quali_pos"].transform("mean")
-    df["team_fp12_best_delta"] = df.groupby(["round", "team"], sort=False)["fp12_best_delta"].transform("mean")
-    df["team_fp12_race_pace_delta"] = df.groupby(["round", "team"], sort=False)["fp12_race_pace_delta"].transform("mean")
-
-    # sprint milestone targets, derived from the stored sprint quali/race
-    # columns (no CSV schema change): 0 everywhere on non-sprint weekends
+    # 0 everywhere on non-sprint weekends
     df["sprint_pole"] = (df["sprint_quali_pos"] == 1).astype(int)
     df["sprint_win"] = (df["sprint_finish"] == 1).astype(int)
-    # podium target, likewise derived (no CSV schema change): a classified
-    # top-three finish — the timing position includes retirees, and NaN
-    # (DNS) rows never compare true
+    # a classified top-three finish: the timing position includes retirees,
+    # and NaN (DNS) rows never compare true
     df["podium"] = (df["finish"] <= 3).astype(int)
 
     # driver history is keyed on the three-letter code, not the car number:
     # a mid-season substitution must start with its own (empty) history, not
     # inherit the seat's previous occupant's form
     by_driver = df.groupby("driver", sort=False)
-    # race form (all shifted: information from before the round)
-    df["driver_last_finish"] = by_driver["finish"].transform(lambda s: s.shift(1))
-    df["driver_form_3"] = by_driver["finish"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
-    df["driver_form_season"] = by_driver["finish"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
-    df["driver_points_before"] = by_driver["points"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
-    df["team_form_3"] = by_driver["team_race_mean"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
-    df["team_form_season"] = by_driver["team_race_mean"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
-    df["team_points_before"] = by_driver["team_race_points"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
-    # milestone history
-    df["driver_wins_before"] = by_driver["winner"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
-    df["driver_podiums_before"] = by_driver["podium"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
-    df["driver_fl_before"] = by_driver["fastest_lap"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
-    df["driver_dnf_count_before"] = by_driver["dnf"].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
-    df["driver_dnf_last"] = by_driver["dnf"].transform(lambda s: s.shift(1)).fillna(0.0)
-    df["driver_dnf_rate_season"] = by_driver["dnf"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
-    df["team_dnf_rate_season"] = by_driver["team_dnf_mean"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
-    # sprint history — a driver's previous sprint results only (shift over
-    # the non-null entries, so weekend N sees sprint weekends < N and never
-    # its own; NaN between sprints and before the first one)
-    df["sprint_quali_pos_last"] = by_driver["sprint_quali_pos"].transform(
-        lambda s: s.dropna().shift(1).reindex(s.index))
+    for name, column in (("driver_wins_before", "winner"), ("driver_fl_before", "fastest_lap"),
+                         ("driver_dnf_count_before", "dnf")):
+        df[name] = by_driver[column].transform(lambda s: s.cumsum().shift(1)).fillna(0.0)
+    for name, column in (("driver_form_season", "finish"), ("quali_form_season", "quali_pos")):
+        df[name] = by_driver[column].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
+    # previous sprint weekends only (a shift over the non-null entries)
     df["sprint_quali_form_season"] = by_driver["sprint_quali_pos"].transform(
         lambda s: s.dropna().shift(1).reindex(s.index).expanding(min_periods=1).mean())
-    df["sprint_finish_last"] = by_driver["sprint_finish"].transform(
-        lambda s: s.dropna().shift(1).reindex(s.index))
-    df["sprint_form_season"] = by_driver["sprint_finish"].transform(
-        lambda s: s.dropna().shift(1).reindex(s.index).expanding(min_periods=1).mean())
-    # quali form
-    df["quali_pos_last"] = by_driver["quali_pos"].transform(lambda s: s.shift(1))
-    df["quali_form_3"] = by_driver["quali_pos"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
-    df["quali_form_season"] = by_driver["quali_pos"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
-    df["team_quali_form_3"] = by_driver["team_quali_mean"].transform(lambda s: s.shift(1).rolling(3, min_periods=1).mean())
-    df["team_quali_form_season"] = by_driver["team_quali_mean"].transform(lambda s: s.shift(1).expanding(min_periods=1).mean())
-    # rolling teammate head-to-head: the margin against whoever shared the
-    # garage that round (positive = ahead), averaged over the rounds before
-    # this one (NaN until both members of a pairing have a comparable result)
-    df["h2h_race_round"] = common.teammate_value(df, "finish") - df["finish"]
-    df["h2h_quali_round"] = common.teammate_value(df, "quali_pos") - df["quali_pos"]
-    df["h2h_race_season"] = by_driver["h2h_race_round"].transform(
-        lambda s: s.shift(1).expanding(min_periods=1).mean())
-    df["h2h_quali_season"] = by_driver["h2h_quali_round"].transform(
-        lambda s: s.shift(1).expanding(min_periods=1).mean())
-    # rookie / driver-change handling: rounds completed before this one
-    df["rounds_before"] = by_driver.cumcount().astype(float)
-    df["circuit_type_id"] = df["event"].map(common.circuit_type_id)
     return df
 
 
-# --- championship model (cross-season target) --------------------------------
+# --- championship standings --------------------------------------------------
 
 def _sprint_points(year):
     """Points awarded per sprint finishing position in `year`'s rules — the
@@ -820,39 +552,22 @@ def season_complete(year, schedule, now=None):
 
 
 def add_championship_columns(df, year, total_rounds, complete):
-    """Championship standings features + champion label for ONE season's
-    feature frame (the target season's extras frame or a history frame —
-    both must already have run through build_features, since the label's
-    tie-breaks use the derived winner/podium columns).
+    """The title standings before each round and the champion label for ONE
+    season's build_features frame.
 
-    Adds the corrected title points (race points plus the era's sprint
-    points), the driver's standings state before each round (all shift(1)
-    style — a round's own sessions never inform its "before" features, so
-    an upcoming round's rows carry the standings through the last
-    completed round), the team's title points, the rounds remaining, and
-    the `champion` flag: 1 on every row of the season's title winner once
-    the season is complete, all-0 while it runs (the same unknown-outcome
-    convention the pre-mode loaders use for the other milestones). Title
-    points accumulate per driver code, so a mid-season substitution starts
-    at zero instead of inheriting the seat's previous occupant's tally."""
+    title_points are the round's race points plus the era's sprint points,
+    champ_points_before their sum over the earlier rounds (so an upcoming
+    round's rows carry the standings through the last completed one),
+    rounds_remaining the rounds after this one, and `champion` is 1 on every
+    row of the title winner once the season is complete, all 0 while it runs.
+    Title points accumulate per driver code, so a mid-season substitution
+    starts at zero instead of inheriting the seat's previous occupant's."""
     df = df.copy()
-    by_driver = df.groupby("driver", sort=False)
     df["title_points"] = (df["points"].fillna(0.0)
                           + df["sprint_finish"].map(_sprint_points(year)).fillna(0.0))
-    df["champ_points_before"] = by_driver["title_points"].transform(
+    df["champ_points_before"] = df.groupby("driver", sort=False)["title_points"].transform(
         lambda s: s.cumsum().shift(1)).fillna(0.0)
-    leader = df.groupby("round", sort=False)["champ_points_before"].transform("max")
-    # rank(ascending=False): the points leader holds standing 1, ties share it
-    df["champ_standing_before"] = df.groupby("round", sort=False)[
-        "champ_points_before"].rank(method="min", ascending=False)
-    df["champ_gap_before"] = (leader - df["champ_points_before"]).fillna(0.0)
     df["rounds_remaining"] = float(total_rounds) - df["round"]
-    # team title points per round, accumulated per driver like the pipeline's
-    # other team-point features (a driver who misses rounds accumulates less)
-    df["team_title_points"] = df.groupby(["round", "team"], sort=False)[
-        "title_points"].transform("sum")
-    df["team_title_points_before"] = by_driver["team_title_points"].transform(
-        lambda s: s.cumsum().shift(1)).fillna(0.0)
     if complete:
         totals = df.groupby("driver").agg(
             pts=("title_points", "sum"), wins=("winner", "sum"), pod=("podium", "sum"))
@@ -866,104 +581,75 @@ def add_championship_columns(df, year, total_rounds, complete):
     return df
 
 
-def _champion_history_frame(raw):
-    """One bundled race-season CSV in the extras feature shape: the champion
-    pool reuses build_features so every form/history feature is computed
-    exactly like the target season's frame, but the race CSVs don't store
-    the extras-only columns — derive them (quali positions from best quali
-    times, the winner/dnf flags from finish/status, empty fp12 pace). Only
-    the champion model's features are consumed downstream; the synthesized
-    columns exist so the shared build_features can run."""
-    df = raw.copy()
-    df["driver_number"] = df["driver_number"].astype(str)
-    df = df.sort_values(["round", "driver_number"]).reset_index(drop=True)
-    df["quali_pos"] = df.groupby("round")["quali_time"].rank(method="min")
-    df["winner"] = (df["finish"] == 1).astype(int)
-    df["dnf"] = [int(pd.notna(finish) and not _finished_like(status))
-                 for finish, status in zip(df["finish"], df["status"])]
-    df["fastest_lap"] = 0
-    df["fp12_best_delta"] = np.nan
-    df["fp12_race_pace_delta"] = np.nan
-    return df
+# --- earlier seasons ----------------------------------------------------------
+
+#: The bonus point for the fastest lap: these seasons, top-ten finishers only.
+FASTEST_LAP_POINT = range(2019, 2025)
+RACE_POINTS = dict(enumerate((25, 18, 15, 12, 10, 8, 6, 4, 2, 1), start=1))
 
 
-def champion_history(year):
-    """Training pool for the championship model: one snapshot frame per
-    bundled race season before `year` (data/season_*.csv — read from disk,
-    no downloads; the extras CSVs only cover the latest seasons, while the
-    race CSVs go back to 2018 and store everything the champion features
-    need). Every pool season completed before the target one started, so
-    training on it never leaks the target season's outcome. Returns an
-    empty frame when no earlier season is bundled."""
+def _bundled_milestones(year):
+    """A past season in the shape of the milestone CSV: the file itself, or
+    what the race and qualifying CSVs tell; None without either.
+
+    Those two hold the pole, the winner and the podium. The first retirement is
+    the car classified last of the retired ones, since they are ranked by
+    distance (it matches the milestone CSVs in every round of 2025 and 2026, but
+    names one car where several went out together). The fastest lap shows in the
+    points while it earned one; a race where nobody got it stays without."""
+    paths = [common.DATA_DIR / f"{name}_season_{year}.csv" for name in ("extras", "quali")]
+    paths.append(common.DATA_DIR / f"season_{year}.csv")
+    milestones, quali, race = (pd.read_csv(p, dtype={"driver_number": str}) if p.exists() else None
+                               for p in paths)
+    if milestones is not None:
+        return milestones
+    if race is None or quali is None or race.empty:
+        return None
+    key = ["round", "driver_number"]
+    from_quali = {"quali_pos": "quali_pos", "sprint_quali_pos": "sprint_quali_pos",
+                  "sprint_quali_delta": "sprint_quali_delta", "fp_race_pace_delta": "fp12_race_pace_delta",
+                  "fp_best_delta": "fp12_best_delta", "fp_laps": "fp12_laps"}
+    data = race.drop(columns="sprint_quali_pos").merge(
+        quali[key + list(from_quali)].rename(columns=from_quali), on=key, how="left")
+    data["pole"] = (data["quali_pos"] == 1).astype(int)
+    data["winner"] = (data["finish"] == 1).astype(int)
+    data["dnf"] = [int(_retired(*car)) for car in zip(data["finish"], data["status"])]
+    data["first_dnf"] = data["fastest_lap"] = 0
+    data.loc[data[data["dnf"] == 1].groupby("round")["finish"].idxmax(), "first_dnf"] = 1
+    if year in FASTEST_LAP_POINT:
+        bonus = data["points"] - data["finish"].map(RACE_POINTS) == 1
+        alone = bonus.groupby(data["round"]).transform("sum") == 1
+        data["fastest_lap"] = (bonus & alone).astype(int)
+    return data
+
+
+def past_seasons(year):
+    """Every bundled season before `year`, oldest first, as one frame of
+    features with a `season` column: what the milestone models learn from
+    besides this season's own rounds. Never downloads anything; empty when
+    nothing earlier is bundled."""
     frames = []
     for path in sorted(common.DATA_DIR.glob("season_*.csv")):
-        try:
-            season_year = int(path.stem.split("_")[1])
-        except (IndexError, ValueError):
+        season = path.stem.removeprefix("season_")
+        if not season.isdigit() or int(season) >= year:
             continue
-        if season_year >= year:
+        data = _bundled_milestones(int(season))
+        if data is None or data.empty:
             continue
-        try:
-            raw = pd.read_csv(path, dtype={"driver_number": str})
-        except (OSError, ValueError):
-            continue
-        if raw.empty:
-            continue
-        feats = build_features(_champion_history_frame(raw))
-        feats = add_championship_columns(
-            feats, season_year, int(feats["round"].max()), complete=True)
-        feats["season"] = season_year
-        frames.append(feats)
+        features = build_features(data)
+        frames.append(add_championship_columns(
+            features, int(season), int(features["round"].max()), complete=True)
+            .assign(season=int(season)))
     if not frames:
-        print(f"No bundled race seasons before {year} — the championship model has no training history")
+        print(f"No bundled seasons before {year} - the milestone models learn from {year} alone")
         return pd.DataFrame()
     pool = pd.concat(frames, ignore_index=True)
-    seasons = ", ".join(str(int(f["season"].iloc[0])) for f in frames)
-    print(f"Championship history: {len(frames)} completed season(s) ({seasons}), "
-          f"{len(pool)} driver-round records")
+    print(f"Milestone history: {len(frames)} earlier season(s) "
+          f"({int(pool['season'].min())}-{int(pool['season'].max())}), {len(pool)} driver-round records")
     return pool
 
 
-def previous_season(year):
-    """The features of the season before `year` from its bundled milestone
-    CSV, None when it is not bundled (they only start in 2025). Never
-    downloads anything."""
-    data = common.previous_season_data("extras_season_{year}.csv", year)
-    return None if data is None else build_features(data)
-
-
-def _train_rounds_count(train):
-    """Rounds a trained model saw: the champion pool concatenates seasons
-    whose round numbers repeat, so count unique (season, round) pairs
-    there and unique rounds everywhere else."""
-    if "season" in train.columns:
-        return int(train.groupby(["season", "round"]).ngroups)
-    return int(train["round"].nunique())
-
-
 # --- models ------------------------------------------------------------------
-
-def usable_features(frame, feature_names):
-    """feature_names minus any column that is entirely NaN in `frame` —
-    sklearn's Hist gradient boosting cannot fit a feature with no observed
-    values (e.g. quali form with only round 1 trained on, sprint quali
-    before the first sprint weekend)."""
-    matrix = frame[feature_names].to_numpy(dtype=float)
-    return [name for name, col in zip(feature_names, matrix.T) if not np.isnan(col).all()]
-
-
-def make_classifier(feature_names, profile="fast", tuned_params=None):
-    """Thin wrapper over the shared f1_common.make_classifier: it takes the
-    feature-name list the milestone specs carry and resolves the team_id
-    categorical index from it."""
-    categorical = [feature_names.index("team_id")] if "team_id" in feature_names else []
-    return common.make_classifier(categorical, profile, tuned_params)
-
-
-# The classifier tuner moved to f1_common (the twin of tune_hyperparameters);
-# the alias keeps the old module surface.
-tune_classifier = common.tune_classifier
-
 
 def target_rows(features, round_number, name):
     """Rows of one round a model predicts over: quali participants for the
@@ -1012,94 +698,29 @@ def actual_drivers(features, round_number, name):
     return set(rows["driver"])
 
 
-def train_model(features, target_round, name, profile="fast", history=None, previous=None):
-    """Fit one milestone classifier on its training set.
-
-    Every milestone but the champion trains on all rounds before
-    `target_round` of the target season. The champion model is the
-    cross-season exception (TARGETS["season_history"]): its label — "this
-    driver won this season's title" — is a season-level outcome, so it
-    trains on `history` (the complete earlier seasons of champion_history)
-    instead; the target season's own rounds never enter its training set.
-    The other milestones also train on the previous season's rounds when its
-    features are given in `previous` (see previous_season); the backtest
-    does that only for the season's first rounds.
-
-    Returns (model, train frame, used feature list, tuned hyperparameters);
-    raises ValueError when there is no training data or no positive
-    examples (a classifier cannot be fit on a single class). Training rows
-    are weighted by recency (recent rounds count more); every fit
-    goes through f1_common.train_or_load, which reuses an identical
-    previously fitted model (f1_common's fitted-model cache) instead of
-    retraining.
-    """
+def predictor(features, name, history=None):
+    """The milestone's model over this season's `features` and the seasons in
+    `history` (past_seasons). `fit` it on the rounds before any round."""
     spec = TARGETS[name]
-    if spec.get("season_history"):
-        if history is None or history.empty:
-            raise ValueError("no championship training history (no completed "
-                             "earlier seasons are bundled)")
-        train = history[history[list(spec["train_columns"])].notna().all(axis=1)]
-    else:
-        pool = common.training_rounds(features, target_round, previous)
-        mask = pd.Series(True, index=pool.index)
-        for col in spec["train_columns"]:
-            mask &= pool[col].notna()
-        train = pool[mask]
-    if train.empty:
-        raise ValueError(f"no training data before round {target_round}")
-    target = train[spec["column"]].to_numpy(dtype=int)
-    if np.unique(target).size < 2:
-        raise ValueError(f"no {spec['label'].lower()} examples in the training rounds "
-                         f"before round {target_round}")
-    used = usable_features(train, spec["features"])
-    X = train[used].to_numpy(dtype=float)
-    categorical = [used.index(name) for name in ("team_id", "circuit_type_id")
-                   if name in used] or None
-    # recency weighting: pool rounds are keyed season-unique (the champion
-    # pool repeats bare round numbers across seasons), in-season rounds decay
-    # on the round distance alone
-    if "season" in train.columns:
-        round_keys = (train["season"].astype(int) * 1000
-                      + train["round"].astype(int)).to_numpy()
-        weights = common.recency_sample_weights(
-            round_keys, common.RECENCY_HALF_LIFE_POOL_ROUNDS)
-        options = {"sample_weight": weights}
-    else:
-        # a pool with the previous season (negative round numbers) decays
-        # more slowly and bounds the tuner, as in the race pipeline
-        options = common.round_fit_options(train["round"].to_numpy())
-    model, tuned = common.train_or_load(
-        f"extras:{name}", X, target, train["round"].to_numpy(),
-        profile=profile, categorical_features=categorical, classifier=True,
-        **options)
-    return model, train, used, tuned
+    return spec["model"](features, name, history, spec["features"], **spec.get("options", {}))
 
 
-def predict_round(model, features, target_round, name, use_features=None):
-    """Score every eligible driver of the round; rows sorted by predicted
-    probability (ties broken by the driver_number pre-sort). Returns an
-    empty frame when the round has no eligible candidates (e.g. a
-    non-sprint weekend for the sprint milestones)."""
-    spec = TARGETS[name]
-    use_features = spec["features"] if use_features is None else use_features
-    rows = target_rows(features, target_round, name).copy()
-    if rows.empty:
-        return rows
+def predict_round(model, rows):
+    """`rows` (target_rows of one round) with their chances from the rounds
+    before, best first (ties broken by the driver_number pre-sort), and the
+    fitted model. Raises ValueError when there is nothing to learn from."""
     rows = rows.sort_values("driver_number")
-    rows["probability"] = model.predict_proba(rows[use_features].to_numpy(dtype=float))[:, 1]
+    fitted = model.fit(rows)
+    rows["probability"] = fitted.chances(model.inputs_of(rows))
     rows["pred_rank"] = rows["probability"].rank(method="first", ascending=False).astype(int)
-    return rows.sort_values("pred_rank")
+    return rows.sort_values("pred_rank"), fitted
 
 
-def backtest_records(features, min_train_rounds, profile="fast", milestone="pole",
-                     history=None, opener=None):
-    """Rolling backtest of ONE milestone model (selected with the
-    `milestone` key of TARGETS / the CLI --milestone flag / the web-app
-    Milestone selectbox); one metrics dict per predicted round. The champion
-    model additionally receives its cross-season `history` pool — every
-    round then trains on the same pool (the target season contributes no
-    training rows), so what varies per round is only the standings state
-    the model scores.
+def backtest_records(features, min_train_rounds=0, milestone="pole", history=None):
+    """Rolling backtest of ONE milestone model; one metrics dict per predicted
+    round, each from the rounds before it and the earlier seasons in `history`.
+    Rounds with fewer than `min_train_rounds` earlier rounds this season are
+    skipped (`first_rounds_skipped` in TARGETS sets a minimum).
 
     Each record carries the hit flags for the model top pick, the model
     top-3 and the naive baseline, the predicted/baseline/actual driver
@@ -1113,58 +734,43 @@ def backtest_records(features, min_train_rounds, profile="fast", milestone="pole
     with no eligible candidates at all (non-sprint weekends for the sprint
     milestones) are skipped, while a pre-quali target round rides along as
     the last row with NaN hits — its outcome is not known yet, exactly
-    like the race-milestone rows of a pre-mode round. Prints one live
-    progress line per trained model (streamed into the web app's log).
-
-    A round with fewer than `min_train_rounds` earlier rounds is skipped,
-    unless `opener` holds the previous season's features (previous_season):
-    then it trains on that season too, and its record says so
-    (`with_previous`). The champion model ignores `opener`.
+    like the race-milestone rows of a pre-mode round.
     """
     spec = TARGETS[milestone]
-    if spec.get("season_history"):
-        opener = None
-    rounds = sorted(features["round"].unique())
-    tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     n_picks = pick_count(milestone)
+    common.vprint(1, f"backtest: {spec['label'].lower()} model, round by round...")
+    model = predictor(features, milestone, history)
+    skipped = max(min_train_rounds, spec.get("first_rounds_skipped", 0))
     records = []
-    for r in rounds:
-        train_previous = common.backtest_previous(rounds, r, min_train_rounds, None, opener)
-        if train_previous is False:
-            continue
+    for r in sorted(features["round"].unique())[skipped:]:
         # a completed round with no eligible candidates (a non-sprint
         # weekend for the sprint milestones) has nothing to predict or
         # score; an upcoming pre-quali target has no results yet either,
         # but rides along unscored instead of being skipped
-        round_rows = features.loc[features["round"] == r]
-        if (round_rows[spec["rows_column"]].notna().sum() == 0
-                and round_rows["finish"].notna().any()):
+        rows = target_rows(features, r, milestone)
+        if rows.empty:
             continue
-        event = str(features.loc[features["round"] == r, "event"].iloc[0])
-        rec = {"round": r, "event": event, "with_previous": train_previous is not None,
+        rec = {"round": r, "event": str(rows["event"].iloc[0]),
                "dnf_any": int(((features["round"] == r) & (features["dnf"] == 1)).any())}
-        common.vprint(1, f"backtest round {r:>2}  {event}: training {spec['label'].lower()} model{tune_note}...")
+        records.append(rec)
         try:
-            model, train, used, _ = train_model(features, r, milestone, profile, history,
-                                               train_previous)
+            ranked, fitted = predict_round(model, rows)
         except ValueError:
             rec.update({"hit": np.nan, "top3": np.nan, "base": np.nan,
                         "picks": None, "actual": None, "baseline": None,
                         "pick_proba": np.nan, "actual_proba": np.nan})
-            records.append(rec)
             continue
-        rec["train_rounds"] = _train_rounds_count(train)
-        ranked = predict_round(model, features, r, milestone, used)
         actual = actual_drivers(features, r, milestone)
         favourites = ranked.head(n_picks)
         picks = [str(d) for d in favourites["driver"]]
         top3 = [str(d) for d in ranked.head(3)["driver"]]
-        base = baseline_picks(target_rows(features, r, milestone), milestone)
+        base = baseline_picks(rows, milestone)
         # tied first retirements are one right answer, so the best chance
         # among them counts; the podium's three are three
         actual_proba = ranked.loc[ranked["driver"].isin(actual), "probability"].agg(
             "mean" if n_picks > 1 else "max")
         rec.update({
+            "train_rounds": fitted.train_rounds,
             "hit": share_right(picks, actual),
             "top3": float(any(d in actual for d in top3)) if actual else np.nan,
             "base": share_right(base, actual),
@@ -1174,7 +780,6 @@ def backtest_records(features, min_train_rounds, profile="fast", milestone="pole
             "pick_proba": float(favourites["probability"].mean()),
             "actual_proba": float(actual_proba) if actual else np.nan,
         })
-        records.append(rec)
         if common.VERBOSITY >= 2 and pd.notna(rec.get("hit")):
             outcome = (f"{round(n_picks * rec['hit'])} of {n_picks}" if n_picks > 1
                        else "hit" if rec["hit"] == 1 else "miss")
@@ -1229,84 +834,54 @@ def backtest_report(records, milestone="pole"):
         print(f"{title:<22}" + (f"{100 * rate:>9.0f}%" if pd.notna(rate) else "        –"))
 
 
-def final_predictions(features, target, profile="fast", milestone="pole",
-                      history=None):
-    """Train ONE final milestone model (the `milestone` key of TARGETS) on
-    its training set and score the target round's drivers — the rounds
-    before `target` for every milestone but the champion, whose model
-    trains on the cross-season `history` pool instead (see train_model).
+def final_predictions(features, target, milestone="pole", history=None):
+    """The target round's drivers scored by one milestone model, from the
+    rounds before it and the earlier seasons in `history` (past_seasons).
 
-    Returns a single entry holding the milestone name, the model, its
-    training frame, the feature list it actually used, the hyperparameters
-    the profile picked, the ranked prediction table (with probabilities),
-    the picks (three for the podium), the naive baseline's, the share of
-    the model's that was right ("hit"), and the actual milestone
-    drivers when already known (milestones with pre_scored in TARGETS —
-    pole, sprint pole and sprint winner — are all decided before the race,
-    so they are scored even in pre mode; the other race milestones only in
-    post mode; the champion only once the season is complete). When the
-    model cannot train or the round has no eligible candidates (e.g. a
-    non-sprint weekend), the entry carries an "error" message instead.
-    Prints one live progress line (streamed into the web app's log).
+    Returns a single entry holding the milestone name, the fitted model, the
+    ranked prediction table (with probabilities), the picks (three for the
+    podium), the naive baseline's, the share of the model's that was right
+    ("hit"), and the actual milestone drivers when already known (milestones
+    with pre_scored in TARGETS — pole, sprint pole and sprint winner — are all
+    decided before the race, so they are scored even in pre mode; the other
+    race milestones only in post mode; the champion only once the season is
+    complete). When there is nothing to learn from or the round has no eligible
+    candidates (e.g. a non-sprint weekend), the entry carries an "error"
+    message instead.
     """
     spec = TARGETS[milestone]
-    tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
-    common.vprint(1, f"training final {spec['label'].lower()} model{tune_note}...")
-    try:
-        model, train, used, tuned = train_model(features, target, milestone, profile,
-                                                history)
-    except ValueError as exc:
-        return {"name": milestone, "error": str(exc)}
-    table = predict_round(model, features, target, milestone, used)
-    if table.empty:
+    common.vprint(1, f"predicting the {spec['label'].lower()}...")
+    rows = target_rows(features, target, milestone)
+    if rows.empty:
         suffix = " (sprint weekends only)" if milestone.startswith("sprint_") else ""
         return {"name": milestone,
                 "error": f"no {spec['label'].lower()} candidates for this round{suffix}"}
+    try:
+        table, fitted = predict_round(predictor(features, milestone, history), rows)
+    except ValueError as exc:
+        return {"name": milestone, "error": str(exc)}
     actual = sorted(actual_drivers(features, target, milestone))
     picks = [str(d) for d in table.head(pick_count(milestone))["driver"]]
     return {
         "name": milestone,
-        "model": model,
-        "train": train,
-        "features": used,
-        "params": tuned,
+        "model": fitted,
+        "features": spec["features"],
         "table": table,
         "top1": picks[0],
         "top3": [str(d) for d in table.head(3)["driver"]],
         "picks": picks,
-        "baseline": baseline_picks(target_rows(features, target, milestone), milestone),
+        "baseline": baseline_picks(rows, milestone),
         "actual": actual,
         "hit": share_right(picks, actual) if actual else None,
-        "train_rounds": _train_rounds_count(train),
+        "train_rounds": fitted.train_rounds,
     }
 
 
-def importance_scores(model, feature_names, X, y, n_repeats=5):
-    """Permutation importance (log-loss increase when shuffled) as a
-    DataFrame, ordered like the CLI report (descending importance)."""
-    from sklearn.inspection import permutation_importance  # lazy: slow import (see f1_common)
-    result = permutation_importance(
-        model, X, y,
-        scoring="neg_log_loss",
-        n_repeats=n_repeats,
-        random_state=42,
-    )
-    order = np.argsort(result.importances_mean)[::-1]
-    return pd.DataFrame({
-        "feature": [feature_names[i] for i in order],
-        "importance": result.importances_mean[order],
-        "std": result.importances_std[order],
-    })
-
-
 def importance_frame(pred):
-    """Permutation importance for the final model, as a DataFrame."""
+    """How much each input matters to the final model, as a DataFrame."""
     if "error" in pred:
         return pd.DataFrame(columns=["feature", "importance", "std"])
-    used = pred["features"]
-    return importance_scores(
-        pred["model"], used, pred["train"][used].to_numpy(dtype=float),
-        pred["train"][TARGETS[pred["name"]]["column"]].to_numpy(dtype=int))
+    return pred["model"].importance()
 
 
 def importance_report(pred, width=24):
@@ -1320,9 +895,8 @@ def importance_report(pred, width=24):
         print(f"  {row.feature:<{width}} {row.importance:+.3f}{spread}")
 
 
-def final_report(features, year, target, event_name, mode, profile="fast",
-                 milestone="pole", history=None):
-    pred = final_predictions(features, target, profile, milestone, history)
+def final_report(features, year, target, event_name, mode, milestone="pole", history=None):
+    pred = final_predictions(features, target, milestone, history)
     spec = TARGETS[milestone]
     print(f"\n=== Prediction: {year} {event_name} (round {target}) — {spec['label']} ===")
     if mode == "pre" and spec.get("pre_scored"):
@@ -1331,7 +905,7 @@ def final_report(features, year, target, event_name, mode, profile="fast",
     if mode == "prequali":
         print("pre-quali mode: the weekend's qualifying has not happened yet, so this model")
         if milestone == "champion":
-            print("predicts from the standings, practice and season form — its call is")
+            print("predicts from the standings and recent points — its call is")
             print("scored once the season is complete")
         else:
             print("predicts from practice, sprint and season-form information — run again later")
@@ -1351,10 +925,6 @@ def final_report(features, year, target, event_name, mode, profile="fast",
         print(f"  actual: {' / '.join(pred['actual'])}  ({verdict})")
     elif mode == "post" or spec.get("pre_scored"):
         print("  actual: not known yet")
-    if profile == "optimized":
-        untuned = "fast defaults (no clearly better combination found)"
-        print(f"\nTuned hyperparameters ({spec['label']} model): "
-              f"{common.format_params(pred['params']) or untuned}")
     if common.VERBOSITY >= 1:
         importance_report(pred)
     return pred
@@ -1503,7 +1073,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="F1 milestone prediction (pole, winner, podium, first retirement, "
                     "fastest lap, sprint pole, sprint winner, championship winner) "
-                    "using fastf1 and gradient boosting")
+                    "using fastf1")
     parser.add_argument("--season", type=int, default=None,
                         help="season year (default: current year, falls back to previous year)")
     parser.add_argument("--predict-round", type=int, default=None,
@@ -1512,24 +1082,20 @@ def main():
                         help="predict the next race weekend's milestones (the race milestones "
                              "require its qualifying to be done; the pole, sprint and "
                              "championship models also predict before it)")
-    parser.add_argument("--min-train-rounds", type=int, default=MIN_TRAIN_ROUNDS,
-                        help="minimum completed rounds needed before first prediction (default: 5)")
+    parser.add_argument("--min-train-rounds", type=int, default=0,
+                        help="completed rounds this season before the first backtested one "
+                             "(default: 0, the earlier seasons are enough to learn from; "
+                             "the champion always starts after 5)")
     parser.add_argument("--milestone", choices=list(TARGETS), default="pole",
                         help="which milestone model to run: pole, winner, podium, "
                              "first_dnf, fastest_lap, sprint_pole, sprint_win or "
                              "champion — only this one model is trained and "
                              "backtested (default: pole)")
-    parser.add_argument("--model", choices=common.MODEL_PROFILES, default="fast",
-                        help="model profile: 'fast' uses fixed hyperparameters, "
-                             "'optimized' tunes them per model by minimizing "
-                             "cross-validated log loss (better calibrated picks, slower run)")
     parser.add_argument("--refresh", action="store_true",
                         help="re-download season data, ignoring the local cache")
     common.add_verbosity_args(parser)
-    common.add_model_cache_args(parser)
     args = parser.parse_args()
     common.apply_verbosity(args)
-    common.apply_model_cache(args)
 
     setup()
     year = args.season or datetime.now().year
@@ -1555,22 +1121,18 @@ def main():
 
     spec = TARGETS[args.milestone]
     features = build_features(data)
-    history = None
+    history = past_seasons(year)
     if args.milestone == "champion":
-        # championship standings features + label for the target season, and
-        # the cross-season training pool (complete seasons before this one)
         features = add_championship_columns(
             features, year, int(schedule["RoundNumber"].max()),
             season_complete(year, schedule))
-        history = champion_history(year)
     print(f"\nMilestone: {spec['label'].lower()}")
     print(f"Dataset: {features['round'].nunique()} rounds, {len(features)} driver-round records")
     print(f"Features: {', '.join(spec['features'])}")
 
-    backtest_report(backtest_records(features, args.min_train_rounds, args.model,
-                                     args.milestone, history), args.milestone)
-    final_report(features, year, target, event_name, mode, args.model, args.milestone,
-                 history)
+    backtest_report(backtest_records(features, args.min_train_rounds, args.milestone, history),
+                    args.milestone)
+    final_report(features, year, target, event_name, mode, args.milestone, history)
 
 
 if __name__ == "__main__":
