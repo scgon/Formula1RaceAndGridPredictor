@@ -760,7 +760,8 @@ def next_sprint(schedule):
 
 
 #: What the custom-race pipeline needs to run, next to the season CSVs.
-CUSTOM_MODULES = ("f1_common.py", "retirements.py", "predict_race.py", "predict_custom_race.py")
+CUSTOM_MODULES = ("f1_common.py", "retirements.py", "milestone_odds.py", "win_odds.py",
+                  "predict_race.py", "predict_custom_race.py")
 
 
 def custom_payload(season, colors):

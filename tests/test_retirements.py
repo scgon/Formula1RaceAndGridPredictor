@@ -10,6 +10,7 @@ import pytest
 import f1_common
 import predict_race
 import retirements
+import win_odds
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +48,7 @@ def test_odds_only_know_the_rounds_before(monkeypatch, fit):
     monkeypatch.setattr(retirements, "MIN_FIT_ENTRIES", 20 if fit else 10_000)
     features = predict_race.build_features(_season())
     odds = predict_race.add_retirement_odds(features, 2030)
-    assert odds.drop(columns=retirements.ODDS).equals(features)
+    assert odds.drop(columns=[retirements.ODDS, win_odds.WIN]).equals(features)
     assert odds[retirements.ODDS].between(0.001, 0.999).all()
     changed = features.copy()
     late = changed["round"] >= 5

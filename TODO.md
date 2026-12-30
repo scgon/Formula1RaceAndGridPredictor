@@ -4,7 +4,7 @@
 
 - [ ] **Weather features** — air/track temp and rainfall from fastf1 `session.weather_data` for quali and race. Wet sessions are where the models most likely mispredict; also worth a "session was wet" flag as a training feature on past rounds.
 - [ ] **Prediction uncertainty** — quantile variants of the models (`HistGradientBoostingRegressor(loss="quantile")`); compare their P10–P90 range with the simulated one of `--retirement-odds`, which uses the same noise for every driver.
-- [ ] **Sharper win chances** — the simulated win chances (`retirements.chances`) are too cautious about favorites: drivers given 35-50% won 64% of the time in 2023-2026. The same noise for every driver is the likely cause; try less of it at the front, chosen on 2019-2022 (`experiments/retirement_odds`).
+- [ ] **Sharper podium chances** — noise that grows with the projected place (its square root) gave better podium chances after qualifying in both 2019-2022 and 2023-2026, and worse ones before qualifying (`experiments/win_chances`); the race simulation still uses the same noise for every driver.
 - [ ] **More than one previous season (race/grid pipelines)** — `--train-seasons both` adds the season before; whether older ones help too is untested (`experiments/previous_season_training` compares setups).
 - [ ] **Learned ensemble weights** — replace the fixed 50/50 gain-or-anchor/direct blend with weights learned from strictly out-of-fold backtest predictions. Compare against the simple average to make sure the extra flexibility earns its keep.
 - [ ] **Monotonic constraints** — `HistGradientBoosting` accepts `monotonic_cst`: a worse grid slot should never improve the predicted finish, worse quali form never help. Cheap to try against the current unconstrained fits.
@@ -17,7 +17,7 @@
 - [ ] Telemetry-derived features — top speed / sector-time deltas from practice laps (fastf1 telemetry).
 - [ ] Pit-stop / strategy features for the race pipeline (stop counts, pit-lane times).
 - [ ] Track-specific driver/team history — career quali/race record at the same circuit (some drivers and teams consistently out- or under-perform their season form at particular tracks).
-- [ ] **Sharper pole milestone** — the qualifying pipeline's blended pick was on pole in 38% of 2023-2026 against the milestone's 33%, though it was behind on 2019-2022 (37% vs 39%); feeding its projection to the milestone model is untested.
+- [ ] **Sprint sessions before qualifying** — until 2023 a sprint weekend's qualifying ran on Friday, before the sprint sessions, yet the qualifying pipeline uses `sprint_*` as inputs in those 12 rounds of 2021-2023 too, which may flatter its backtest there. Blank them, then see whether the sprint qualifying of 2024 onwards helps the pole milestone, which has no FP3 on those weekends.
 - [ ] **Qualifying-segment features** — retain Q1/Q2/Q3 best times, elimination stage and improvement between segments for pre-race models, rather than reducing qualifying to final position and one best lap.
 - [ ] **Team development trends** — measure changes in each team's pace relative to the field over rolling windows, not just its results. A sustained midfield jump after an upgrade can be hidden by one unlucky finish.
 

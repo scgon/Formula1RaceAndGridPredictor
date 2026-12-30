@@ -9,7 +9,9 @@ Three steps, all of them optional for predict_race (--retirement-odds):
    retirement says little about pace, yet it is classified at the back.
 3. expected_finish and chances turn the projected finishes into races: every
    finish gets some noise, each driver retires with their own odds, and a
-   retired car is classified behind everyone who finished.
+   retired car is classified behind everyone who finished. Where the drivers'
+   odds of winning are known (win_odds), chances counts the simulated races so
+   that everyone wins that often.
 
 The previous seasons come from the bundled season_YEAR.csv files; nothing is
 downloaded. How the numbers below were chosen, and what the step is worth, is
@@ -164,16 +166,33 @@ def expected_finish(projected, odds):
     return 1 + ahead.sum(axis=1)
 
 
-def chances(projected, odds):
+def _race_weights(won, odds):
+    """What each simulated race counts for so that every driver wins as often
+    as `odds` say; `won` holds the winner of each race. A driver who won none
+    of them keeps no chance, and theirs is shared out."""
+    wins = np.bincount(won, minlength=len(odds))
+    odds = np.where(wins > 0, np.nan_to_num(np.asarray(odds, dtype=float)), 0.0)
+    if odds.sum() <= 0:
+        return np.full(len(won), 1 / len(won))
+    return (odds / odds.sum() / np.maximum(wins, 1))[won]
+
+
+def chances(projected, odds, win_odds=None):
     """What DRAWS simulated races say about each driver: the share of wins and
-    podiums, and the range of finishing places that covers the middle 80%."""
+    podiums, and the range of finishing places that covers the middle 80%. With
+    `win_odds` the races count for more or less, so that the wins match them
+    and everything else follows from who won."""
     s, p = np.asarray(projected, dtype=float), np.asarray(odds, dtype=float)
     rng = np.random.default_rng(SEED)
     result = s + NOISE * rng.standard_normal((DRAWS, len(s)))
     out = rng.random((DRAWS, len(s))) < p
     result = np.where(out, 1000 + rng.random((DRAWS, len(s))), result)  # the back, in any order
-    places = result.argsort(axis=1).argsort(axis=1) + 1
-    low, high = np.percentile(places, [10, 90], axis=0, method="nearest")
-    return pd.DataFrame({"win_chance": (places == 1).mean(axis=0),
-                         "podium_chance": (places <= 3).mean(axis=0),
-                         "finish_low": low.astype(int), "finish_high": high.astype(int)})
+    places = result.argsort(axis=1).argsort(axis=1)  # from 0
+    weights = (np.full(DRAWS, 1 / DRAWS) if win_odds is None
+               else _race_weights(places.argmin(axis=1), win_odds))
+    # the chance of each driver (column) to finish in each place (row) or better
+    share = np.cumsum([np.bincount(places[:, i], weights, minlength=len(s))
+                       for i in range(len(s))], axis=1).T
+    low, high = ((share >= q - 1e-9).argmax(axis=0) + 1 for q in (0.1, 0.9))
+    return pd.DataFrame({"win_chance": share[0], "podium_chance": share[min(2, len(s) - 1)],
+                         "finish_low": low, "finish_high": high})

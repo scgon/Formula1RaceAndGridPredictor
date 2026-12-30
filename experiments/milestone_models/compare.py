@@ -7,9 +7,9 @@ bundled CSVs only.
     python -u experiments/milestone_models/compare.py [--out FILE]
 
 The design (milestone_odds.py: the inputs, the half-lives, the penalty, how many
-places to learn from) was chosen on 2019-2022 alone. The seasons to judge it by
-are 2023 onwards, which had no part in that. Rounds in which nobody is credited
-with a fastest lap are left out.
+places to learn from, the final practice for the pole) was chosen on 2019-2022
+alone. The seasons to judge it by are 2023 onwards, which had no part in that.
+Rounds in which nobody is credited with a fastest lap are left out.
 
 Log loss is per round over all its drivers, lower is better. `flat` gives every
 driver the same chance.
