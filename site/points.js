@@ -110,10 +110,8 @@ start(async () => {
         + `${MOST_PODIUM + 3 * POINTS.call}, or ${MOST_PODIUM + 4 * POINTS.call} with a sprint.`)),
     season(race.index.season, sources),
     example(sources.find(({ key }) => key === "race")?.data),
-    h("section", null, h("h2", null, "Where else points appear"),
-      h("p", null, "The ", h("a", { href: "championship.html" }, "championship page"),
-        " uses the two podium rules on the projected final top three. The ", h("a", { href: "custom.html" }, "custom race page"),
-        " uses them when you keep the real grid."),
+    h("section", null, h("h2", null, "What earns no points"),
+      h("p", null, "The championship and custom race pages don't score their predictions."),
       h("p", null, "The other milestones earn nothing: the race winner is already part of the podium. The ",
         h("a", { href: "fantasy.html" }, "fantasy page"), " counts fantasy points, which follow the game's own scoring.")),
     footer(race.index, ""));
