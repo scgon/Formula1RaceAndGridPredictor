@@ -4,7 +4,7 @@ predict_race.py, predict_grid.py and predict_extras.py remain independent
 entry points with their own features, targets and models; this module holds
 the machinery they share: fastf1 cache setup, UTC handling, qualifying-lap
 extraction, practice-lap features, the season CSV cache, the model factories
-(regressor + classifier) and their hyperparameter tuners, the fitted-model
+and their hyperparameter tuner, the fitted-model
 cache (train_or_load — an identical re-run reuses the previously fitted model
 instead of retraining), permutation importance and the CLI verbosity gating
 (-q/--quiet, -v/--verbose; the web app runs at the default level). The
@@ -857,36 +857,6 @@ def make_model(categorical_features: Sequence[int], profile: str = "fast",
     )
 
 
-# Classifiers need smaller leaves than the regressor defaults: the positive
-# class is one driver per round (~1/20 of the rows), so FAST_PARAMS'
-# min_samples_leaf=20 would starve the trees. Everything else mirrors
-# FAST_PARAMS (no loss key — the classifier picks its own).
-CLASSIFIER_FAST_PARAMS = {
-    "learning_rate": 0.08,
-    "max_iter": 150,
-    "max_leaf_nodes": 15,
-    "min_samples_leaf": 10,
-    "l2_regularization": 1.0,
-}
-
-
-def make_classifier(categorical_features, profile="fast", tuned_params=None):
-    """HistGradientBoostingClassifier twin of make_model for the milestone
-    pipeline's binary targets (pole, winner, ...), using
-    CLASSIFIER_FAST_PARAMS."""
-    if profile not in MODEL_PROFILES:
-        raise ValueError(f"unknown model profile: {profile!r}")
-    params = dict(CLASSIFIER_FAST_PARAMS)
-    if profile == "optimized" and tuned_params:
-        params.update(tuned_params)
-    from sklearn.ensemble import HistGradientBoostingClassifier
-    return HistGradientBoostingClassifier(
-        categorical_features=categorical_features,
-        random_state=MODEL_RANDOM_STATE,
-        **params,
-    )
-
-
 def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
                          categorical_features: Sequence[int] | None = None,
                          n_iter: int = TUNE_N_ITER,
@@ -1004,102 +974,6 @@ def tune_hyperparameters(X: ArrayLike, y: ArrayLike, rounds: ArrayLike,
     return best_params
 
 
-def tune_classifier(X, y, rounds, categorical_features=None,
-                    n_iter=TUNE_N_ITER, random_state=TUNE_RANDOM_STATE,
-                    max_splits=None, max_train_rounds=None,
-                    sample_weight=None):
-    """Classifier twin of tune_hyperparameters: search TUNED_SEARCH_SPACE
-    for the combination with the lowest pooled cross-validated log loss on
-    one model's training set (same rolling folds, same seeded candidate
-    sampling, same minimum-improvement rule and fast-values fallback, and
-    the same optional most-recent-rounds `max_splits` / `max_train_rounds`
-    restrictions and per-fold `sample_weight` recency decay). Folds whose
-    training share contains a single class are skipped — a classifier
-    cannot be fit on them; when no fold is usable every candidate ties at
-    infinity and None (fast values) is returned.
-    """
-    X = np.asarray(X, dtype=float)
-    y = np.asarray(y, dtype=float)
-    rounds = np.asarray(rounds)
-    unique = np.unique(rounds)
-    if max_splits is not None:
-        val_rounds = unique[-min(max_splits, len(unique) - 1):]
-    elif TUNE_MAX_SPLITS is None:
-        val_rounds = unique[1::TUNE_STRIDE]
-    else:
-        val_rounds = unique[-min(TUNE_MAX_SPLITS, len(unique) - 1):]
-    if len(val_rounds) == 0:
-        return None
-    weights = None if sample_weight is None else np.asarray(sample_weight, dtype=float)
-    fold_sets = []
-    for r in val_rounds:
-        train_mask = rounds < r
-        if max_train_rounds is not None:
-            prior = np.unique(rounds[train_mask])
-            keep = prior[-min(max_train_rounds, len(prior)):]
-            train_mask = train_mask & np.isin(rounds, keep)
-        X_train = X[train_mask]
-        all_nan = np.isnan(X_train).all(axis=0)
-        if all_nan.any():
-            X_train = X_train.copy()
-            X_train[:, all_nan] = 0.0
-        fold_weights = None if weights is None else weights[train_mask]
-        fold_sets.append((X_train, y[train_mask], fold_weights,
-                          X[rounds == r], y[rounds == r]))
-
-    keys = list(TUNED_SEARCH_SPACE)
-    combos = list(product(*(TUNED_SEARCH_SPACE[key] for key in keys)))
-    fast = tuple(CLASSIFIER_FAST_PARAMS[key] for key in keys)
-    rng = np.random.RandomState(random_state)
-    sampled = [combo for combo in
-               (combos[i] for i in rng.choice(len(combos), size=n_iter, replace=False))
-               if combo != fast][:n_iter]
-    candidates = [fast] + sampled
-
-    from sklearn.ensemble import HistGradientBoostingClassifier
-
-    def pooled_log_loss(combo):
-        losses = []
-        for X_train, y_train, w_train, X_val, y_val in fold_sets:
-            if np.unique(y_train).size < 2:
-                continue
-            model = HistGradientBoostingClassifier(
-                categorical_features=categorical_features,
-                random_state=random_state,
-                **dict(zip(keys, combo)),
-            )
-            if w_train is None:
-                model.fit(X_train, y_train)
-            else:
-                model.fit(X_train, y_train, sample_weight=w_train)
-            proba = model.predict_proba(X_val)[:, 1]
-            proba = np.clip(proba, 1e-6, 1 - 1e-6)
-            losses.append(-(y_val * np.log(proba) + (1 - y_val) * np.log(1 - proba)))
-        if not losses:
-            return np.inf
-        return float(np.concatenate(losses).mean())
-
-    fast_loss = pooled_log_loss(fast)
-    best_params = None
-    best_loss = np.inf
-    for combo in candidates:
-        loss = fast_loss if combo == fast else pooled_log_loss(combo)
-        if loss < best_loss:
-            best_loss = loss
-            best_params = dict(zip(keys, combo))
-    keep_fast = best_loss > fast_loss * (1 - TUNE_MIN_IMPROVEMENT)
-    if VERBOSITY >= 2 and np.isfinite(fast_loss) and np.isfinite(best_loss):
-        if best_params is None or keep_fast:
-            vprint(2, f"  tuner: keeping fast hyperparameters (pooled log loss "
-                      f"{fast_loss:.3f}; best found {best_loss:.3f})")
-        else:
-            vprint(2, f"  tuner: adopting {format_params(best_params)} "
-                      f"(pooled log loss {best_loss:.3f} vs fast {fast_loss:.3f})")
-    if keep_fast:
-        return None
-    return best_params
-
-
 def format_params(params: Mapping[str, object] | None) -> str:
     """Compact one-line rendering of a hyperparameter dict for reports."""
     if not params:
@@ -1146,23 +1020,22 @@ def apply_model_cache(args):
     set_model_cache(getattr(args, "model_cache", True))
 
 
-def _model_cache_key(tag, X, target, rounds, profile, categorical, classifier,
+def _model_cache_key(tag, X, target, rounds, profile, categorical,
                      tune_max_splits=None, tune_max_train_rounds=None,
                      sample_weight=None):
     """sha256 over everything that determines the fitted model: the exact
     bytes of the arrays it is fit on, the tag naming the pipeline lane, the
-    profile, the estimator kind, the categorical column indices, the
+    profile, the categorical column indices, the
     hyperparameter sources, the optional per-call tuner window bounds and
     recency sample weights, and the sklearn version."""
     import sklearn
     h = hashlib.sha256()
     h.update(f"sklearn={sklearn.__version__}".encode())
-    h.update(f"|tag={tag}|profile={profile}|classifier={classifier}".encode())
+    h.update(f"|tag={tag}|profile={profile}".encode())
     h.update(f"|random_state={MODEL_RANDOM_STATE}|categorical={categorical}".encode())
-    fast_params = CLASSIFIER_FAST_PARAMS if classifier else FAST_PARAMS
     tune_config = (TUNE_N_ITER, TUNE_STRIDE, TUNE_MAX_SPLITS,
                    TUNE_MIN_IMPROVEMENT, TUNE_RANDOM_STATE)
-    h.update(f"|params={sorted(fast_params.items())}".encode())
+    h.update(f"|params={sorted(FAST_PARAMS.items())}".encode())
     h.update(f"|search={sorted(TUNED_SEARCH_SPACE.items())}".encode())
     h.update(f"|tune={tune_config}".encode())
     if tune_max_splits is not None:
@@ -1227,7 +1100,7 @@ def _prune_model_cache():
 
 
 def train_or_load(tag, X, target, rounds, *, profile="fast",
-                  categorical_features=None, classifier=False,
+                  categorical_features=None,
                   tune_max_splits=None, tune_max_train_rounds=None,
                   sample_weight=None):
     """Fit one model — or reuse the identical model fitted by a previous
@@ -1245,16 +1118,13 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
     _model_cache_key).
 
     tag        names the model for the cache and the -v log, e.g.
-               "race:gain", "grid:direct", "championship:drivers:remaining"
-               or "extras:pole" — belt-and-braces on top of the arrays, and
+               "race:gain", "grid:direct" or "championship:drivers:remaining" — belt-and-braces on top of the arrays, and
                the label shown on a cache hit
     X, target  the exact arrays handed to fit
     rounds     the fold array handed to the tuner; part of the key even
                under the fast profile
     profile    "fast" or "optimized"
     categorical_features  indices of the categorical columns in X
-    classifier selects the milestone pipeline's classifier twins of the
-               factory and tuner
     tune_max_splits  optional per-call tuner fold restriction (most-recent
                rounds, one fold each); part of the cache key when set
     tune_max_train_rounds  optional per-call bound on each fold's training
@@ -1267,7 +1137,7 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
     if profile not in MODEL_PROFILES:
         raise ValueError(f"unknown model profile: {profile!r}")
     categorical = list(categorical_features) if categorical_features else []
-    key = _model_cache_key(tag, X, target, rounds, profile, categorical, classifier,
+    key = _model_cache_key(tag, X, target, rounds, profile, categorical,
                            tune_max_splits, tune_max_train_rounds, sample_weight)
     entry = _load_cached_model(key)
     if entry is not None:
@@ -1275,13 +1145,11 @@ def train_or_load(tag, X, target, rounds, *, profile="fast",
         return entry["model"], entry["tuned"]
     tuned = None
     if profile == "optimized":
-        tuner = tune_classifier if classifier else tune_hyperparameters
-        tuned = tuner(X, target, rounds, categorical_features=categorical or None,
-                      max_splits=tune_max_splits,
-                      max_train_rounds=tune_max_train_rounds,
-                      sample_weight=sample_weight)
-    model = (make_classifier(categorical, profile, tuned) if classifier
-             else make_model(categorical, profile, tuned))
+        tuned = tune_hyperparameters(X, target, rounds, categorical_features=categorical or None,
+                                     max_splits=tune_max_splits,
+                                     max_train_rounds=tune_max_train_rounds,
+                                     sample_weight=sample_weight)
+    model = make_model(categorical, profile, tuned)
     if sample_weight is None:
         model.fit(X, target)
     else:

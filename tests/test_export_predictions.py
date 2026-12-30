@@ -239,7 +239,7 @@ def test_previous_season_is_kept_apart(season, tmp_path, monkeypatch, bundled):
     (1, "race", [1, 8]), (2, "race", [1, 2, 8]), (1, "fantasy", [8]),
     (1, "grid", []), (2, "grid", [8]), (3, "grid", [3, 8]),
     (1, "championship", []), (5, "championship", []), (6, "championship", [6, 6]),
-    (1, "extras", [1, 8, 8])])  # pole for the next, champion for both
+    (1, "extras", [1, 1, 8, 8])])  # pole for the next, first retirement for round 1, champion for both
 def test_start_of_a_season(full_season, tmp_path, monkeypatch, run, kind, offered):
     year, schedule, data = export_predictions.load_season(None)
     monkeypatch.setattr(export_predictions, "load_season",
@@ -304,12 +304,14 @@ def test_extras_export(full_season, tmp_path):
         assert payload["picks"] == [d["driver"] for d in payload["drivers"][:count]]
         assert len(payload["baseline_picks"]) == count
     exported = {m: [r["round"] for r in index["races"] if r["milestone"] == m] for m in predict_extras.TARGETS}
-    assert exported["sprint_pole"] == [4, 6]  # sprint weekends only, the first has none before it
-    assert exported["winner"] == list(range(2, ROUNDS + 1))
+    assert exported["sprint_pole"] == [2, 4, 6]  # sprint weekends only
+    assert exported["winner"] == list(range(2, ROUNDS + 1))  # no earlier season here to learn from
     podium = _strict_load(tmp_path / "extras" / index["latest"]["podium"])
     assert len(podium["actual"]) == 3
     # both sides of the podium are the share of three picks that was right
-    for r in podium["backtest"]["rounds"]:
+    first, *rounds = podium["backtest"]["rounds"]
+    assert (first["round"], first["picks"], first["hit"]) == (1, None, None)
+    for r in rounds:
         actual = r["actual"].split(" / ")
         for field, picks in (("hit", "picks"), ("base", "baseline")):
             assert r[field] == pytest.approx(sum(d in actual for d in r[picks].split(" / ")) / 3, abs=1e-3)

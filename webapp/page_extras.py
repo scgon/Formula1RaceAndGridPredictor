@@ -32,19 +32,16 @@ MILESTONE_OPTIONS = {spec["label"]: name for name, spec in predict_extras.TARGET
 st.title("Milestones & Extras: one model, one pick")
 st.caption("Eight small models, each predicting a single weekend milestone instead of a "
            "full order — pick one in the sidebar and only it runs. **Pole position** uses "
-           "day-before-quali information only (FP1/FP2, sprint qualifying, past quali "
-           "form), so it can predict before qualifying runs. **Race winner**, "
-           "**Race podium** (every driver's percent chance of a top-three finish), "
-           "**First retirement** and **Fastest lap** use the pre-race information set "
-           "(grid, FP1–FP3, sprint results, form and reliability history). "
-           "**Sprint pole** and **Sprint winner** predict the sprint weekend's "
-           "qualifying and race from Friday practice and past sprint / quali form — "
-           "they exist on sprint weekends only. **Championship winner** scores every "
-           "driver's chance of winning the season title from the standings, form and "
-           "practice pace — it trains on every bundled past season, so it also predicts "
-           "before qualifying runs. Each model scores every driver with a "
-           "probability; the top pick is the prediction, always compared against a "
-           "naive baseline.")
+           "day-before-quali information only (FP1/FP2 and recent qualifying), so it can "
+           "predict before qualifying runs. **Race winner**, **Race podium** and "
+           "**Fastest lap** use the grid, the gap to pole and recent races; **First "
+           "retirement** uses the race page's retirement odds. **Sprint pole** and "
+           "**Sprint winner** predict the sprint weekend's own qualifying and race, so "
+           "they exist on sprint weekends only. **Championship winner** plays out the "
+           "rest of the season from the standings and recent points. The models learn "
+           "from every bundled season, and score the drivers against each other: the "
+           "chances add up to 100% (300% for the podium). The top pick is the "
+           "prediction, always compared against a naive baseline.")
 
 if VERSION_KEY not in st.session_state:
     st.session_state[VERSION_KEY] = 0
@@ -64,7 +61,6 @@ with st.sidebar:
     selection = wc.target_selectbox(KIND, schedule, set(completed), milestone)
     min_train = wc.first_backtest_control(KIND, completed)
     from_start = wc.first_backtest_auto(KIND)
-    profile = wc.model_profile_input(KIND)
     run_pressed = st.button("Run prediction", type="primary", key=f"{KIND}_run",
                             help="Execute the pipeline with the current settings — "
                                  "changing settings never starts it automatically.")
@@ -80,7 +76,7 @@ if reload_pressed:
 
 if run_pressed:
     result = wc.run_extras_pipeline(year, st.session_state[VERSION_KEY],
-                                    force_refresh, selection, min_train, profile,
+                                    force_refresh, selection, min_train,
                                     milestone, from_start)
     if "error" in result:
         st.session_state[ERROR_KEY] = result["error"]
@@ -102,7 +98,7 @@ if result is None:
     st.stop()
 
 if result["settings"] != (year, st.session_state[VERSION_KEY], force_refresh,
-                          selection, min_train, profile, milestone, from_start):
+                          selection, min_train, milestone, from_start):
     st.warning("Settings changed since the last run — press **Run prediction** to update the results.")
 
 # --- unpack the run --------------------------------------------------------
@@ -128,11 +124,11 @@ if mode == "prequali":
     st.subheader(f":material/rocket_launch: Prediction: {headline} — {spec['label']}")
     if result["milestone"] == "champion":
         st.caption("Pre-quali mode. Qualifying has not happened yet, but the title "
-                   "standings, form and practice pace are enough for this model — its "
+                   "standings and recent points are enough for this model — its "
                    "call is scored once the season is complete.")
     else:
-        st.caption("Pre-quali mode. Qualifying has not happened yet, so the pole model "
-                   "predicts from practice, sprint qualifying and season form — its call "
+        st.caption("Pre-quali mode. Qualifying has not happened yet, so the model "
+                   "predicts from practice and recent form — its call "
                    "is scored once the round completes.")
 elif mode == "pre":
     st.subheader(f":material/rocket_launch: Prediction: {headline} — {spec['label']}")
@@ -148,20 +144,14 @@ elif mode == "pre":
 else:
     st.subheader(f":material/history: Review: {headline} — {spec['label']}")
     if result["milestone"] == "champion":
-        st.caption("This round is already completed. The champion model trains on "
-                   "completed seasons *before* this one, so this is a genuine "
-                   "out-of-sample review.")
+        st.caption("This round is already completed. The champion model knows "
+                   "only the races before it, so this is a genuine out-of-sample review.")
     else:
         st.caption("This round is already completed — the model was trained only on earlier "
                    "rounds, so this is a genuine out-of-sample review.")
 
 if result["resolve_log"].strip():
     st.caption(result["resolve_log"].strip())
-
-if result["train_rounds"] < 2:
-    st.caption(":material/info: This round's model was trained on a single round of data "
-               "(~20 rows) — far too little to learn anything real, so treat its pick "
-               "with caution.")
 
 # --- prediction table ------------------------------------------------------
 st.subheader(f"{spec['label']} — driver probabilities")
@@ -226,15 +216,10 @@ st.divider()
 st.subheader("Rolling backtest")
 if result["milestone"] == "champion":
     st.caption("Each round of the season predicted from the standings at that point — "
-               "the model always trains on completed *earlier seasons* (never this "
-               "season's own rounds, whose champion is only known once it ends), so "
-               "the pick evolves only as the standings do.")
+               "the races still to come are played out with each driver's recent points.")
 else:
     st.caption("Each round predicted using only the rounds before it — the selected model's "
                f"top {'three picks' if n_picks > 1 else 'pick'} against its naive baseline.")
-    early_note = wc.early_rounds_note(records, used_year)
-    if early_note:
-        st.caption(early_note)
 
 if not records:
     st.info("Not enough completed rounds for a backtest yet.")
@@ -269,15 +254,6 @@ else:
                    "retirement (a race with none has no first retiree); tied first "
                    "retirements (lap-one pile-ups) count as a hit when any of them was "
                    "picked.")
-
-    flagged = sorted(int(r) for r in bt.loc[
-        bt.get("train_rounds", pd.Series(index=bt.index, dtype=float)).fillna(99) < 2, "round"])
-    if flagged:
-        rounds_txt = ", ".join(f"round {r}" for r in flagged)
-        were = "was" if len(flagged) == 1 else "were"
-        st.caption(f":material/info: {rounds_txt} {were} predicted by a model trained on a "
-                   "single round of data (~20 rows) — too little to learn from, so treat "
-                   "those rounds' hit flags with caution.")
 
     hits = "podium drivers right" if n_picks > 1 else "hits"
     st.markdown(f"**Cumulative {hits} by round — model vs baseline**")
@@ -350,8 +326,8 @@ else:
 # --- feature importance -----------------------------------------------------
 st.divider()
 st.subheader("Feature importance")
-st.caption("Permutation importance on the final training set — increase in log loss "
-           "when a feature is shuffled.")
+st.caption("Permutation importance on the sessions the model learned from — increase in log "
+           "loss when an input is shuffled among a session's drivers.")
 if not imp.empty:
     st.bar_chart(imp.set_index("feature")["importance"], horizontal=True,
                  x_label="log-loss increase", y_label="")
@@ -359,8 +335,9 @@ if not imp.empty:
 # --- diagnostics ------------------------------------------------------------
 st.divider()
 st.caption(f"Dataset: {features['round'].nunique()} rounds, {len(features)} driver-round "
-           f"records. {spec['label']} model features: {', '.join(spec['features'])}")
-wc.tuned_params_expander(result, {result["milestone"]: spec["label"]})
+           "records"
+           + (f", and every season since {result['first_season']}" if result["first_season"] else "")
+           + f". {spec['label']} model features: {', '.join(spec['features'])}")
 wc.log_expander("Season data log", result["season_log"])
 if result["prep_log"].strip():
     wc.log_expander("Weekend download log", result["prep_log"])

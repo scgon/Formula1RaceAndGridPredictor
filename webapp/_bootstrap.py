@@ -43,7 +43,7 @@ _STAMP_ATTR = "_src_stamp"
 # (it imports every pipeline itself). webapp_common pulls in every module
 # anyway, so all pages verify the same complete chain — whichever page runs
 # first after a code pull heals the process for all of them.
-MODULES = ("f1_common", "retirements", "predict_race", "predict_grid", "predict_extras",
+MODULES = ("f1_common", "retirements", "predict_race", "predict_grid", "milestone_odds", "predict_extras",
            "predict_championship", "predict_fantasy", "predict_custom_race",
            "webapp_common")
 

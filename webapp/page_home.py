@@ -121,26 +121,25 @@ with champ_col:
 with extras_col:
     st.markdown("##### :material/emoji_events: Milestones & extras")
     st.markdown(
-        "Eight small classifiers, each predicting one weekend milestone — pick one and "
+        "Eight small models, each predicting one weekend milestone — pick one and "
         "only it runs.\n\n"
-        "- **Pole position** — day-before-quali information (FP1/FP2, sprint quali, quali form)\n"
-        "- **Race winner** — from the grid, practice pace, sprint results and form\n"
+        "- **Pole position** — day-before-quali information (FP1/FP2, recent qualifying)\n"
+        "- **Race winner** — from the grid, the gap to pole and recent races\n"
         "- **Race podium** — every driver's percent chance of a top-three finish; the best three are the picks\n"
-        "- **First retirement** — adds driver/team reliability history\n"
-        "- **Fastest lap** — one-lap pace, race pace and past fastest laps\n"
-        "- **Sprint pole / Sprint winner** — Friday practice plus past sprint and quali form (sprint weekends only)\n"
-        "- **Championship winner** — every driver's title chance from the standings, form and practice pace\n"
+        "- **First retirement** — from the race page's retirement odds\n"
+        "- **Fastest lap** — from the grid, the gap to pole and recent races\n"
+        "- **Sprint pole / Sprint winner** — the pole and winner models on the sprint's own sessions (sprint weekends only)\n"
+        "- **Championship winner** — every driver's title chance, with the remaining races played out\n"
         "- **Baselines** — best quali form, grid P1, the top three in qualifying (podium), most retirements, most fastest laps, sprint pole sitter, points leader\n"
     )
     with st.expander("Milestone models"):
         st.markdown(
-            "Each model scores every driver with a probability; the top pick is the "
-            "prediction (the top three for the podium, scored by how many finished on it). First-retirement and fastest-lap targets come from race lap "
+            "Each model scores the drivers of a session against each other, so the chances add up "
+            "to one winner, and learns from every bundled season; the top pick is the prediction (the top three for the podium, scored by how many finished on it). First-retirement and fastest-lap targets come from race lap "
             "data, so this pipeline keeps its own season files (`extras_season_*.csv`); "
             "the sprint targets are derived from the stored sprint quali and sprint "
-            "race results. The championship winner model instead trains on every "
-            "bundled *past* season (`season_*.csv`), because a season's champion is "
-            "only known once it ends."
+            "race results. Seasons before those files start are read from the race and qualifying "
+            "files."
         )
     wc.page_link("webapp/page_extras.py", label="Open milestones & extras", icon=":material/emoji_events:")
 
@@ -180,13 +179,11 @@ st.markdown(
     "only earlier complete seasons), the models are retrained on earlier data only, then "
     "predict. Reported metrics: mean absolute error (positions or points), podium/champion "
     "hit rate and rank correlation — always compared against the naive baseline. "
-    "Models are `HistGradientBoostingRegressor` (the order pipelines) or "
-    "`HistGradientBoostingClassifier` (the milestone classifiers) with a fixed seed: "
-    "identical data gives identical predictions.\n\n"
-    "Each prediction page offers two **model profiles**: *Fast* (fixed hyperparameters, "
+    "Models are `HistGradientBoostingRegressor` with a fixed seed (the milestones have small "
+    "softmax models instead): identical data gives identical predictions.\n\n"
+    "Each prediction page but the milestones offers two **model profiles**: *Fast* (fixed hyperparameters, "
     "quickest run) and *Optimized* (every model tunes its hyperparameters by minimizing "
-    "cross-validated error — MAE for the order models, log loss for the milestone "
-    "classifiers — on the data it trains on; usually better, but a slower run). "
+    "cross-validated error on the data it trains on; usually better, but a slower run). "
     "*Optimized* is only offered when the app runs locally — the hosted deployment "
     "disables it to keep runs quick."
 )
