@@ -88,7 +88,7 @@ The project uses fastf1 historical data plus a local cache layer:
   fetches the rounds of the last 14 days again, to pick up post-race penalties
 - Practice laps that F1's live-timing archive does not give out without a login
   come from [TracingInsights](https://github.com/TracingInsights) (Apache-2.0)
-- The GitHub workflow in `.github/workflows/refresh-data.yml` refreshes the bundled data on a schedule and on code pushes, then exports the predictions and publishes the static site
+- The GitHub workflow in `.github/workflows/refresh-data.yml` refreshes the bundled data on a schedule and on code pushes, then exports the predictions and publishes the static site. It comments on a merged pull request once it is live, and when a deploy fails
 - The web app re-fetches the small event schedule at most every 12 hours rather
   than pinning it for the process lifetime. If a refresh fails, it serves the
   last good schedule and retries on a later rerun.
