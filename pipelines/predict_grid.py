@@ -14,7 +14,8 @@ fresh), with a `rounds_before` experience feature for rookies, a rolling
 teammate head-to-head (h2h_quali_season: the quali margin against whoever
 shared the garage that round), a circuit-type categorical (street / power /
 technical / balanced) and recency-weighted training fits (recent rounds
-count more).
+count more). Each input may push a prediction one way only, so that a slower
+lap or worse form isn't learned as an advantage (ONE_WAY).
 """
 
 import argparse
@@ -72,6 +73,23 @@ FEATURES = [
     "circuit_type_id",
     "team_id",
 ]
+
+#: Which way each input may push the predicted place (f1_common.one_way): 1 = a
+#: higher value never helps, -1 = it never hurts, not listed = free. Measured by
+#: experiments/monotonic_constraints.
+PLACE_RULES = {
+    **dict.fromkeys(("fp_best_delta", "fp_race_pace_delta",
+                     "team_fp_best_delta", "team_fp_race_pace_delta",
+                     "fp3_best_delta", "fp3_race_pace_delta",
+                     "team_fp3_best_delta", "team_fp3_race_pace_delta",
+                     "sprint_quali_pos", "sprint_quali_delta", "sprint_finish",
+                     "quali_pos_last", "quali_form_3", "quali_form_season",
+                     "team_quali_form_3", "team_quali_form_season"), 1),
+    **dict.fromkeys(("driver_points_before", "team_points_before", "h2h_quali_season"), -1),
+}
+#: The rules of each model. The anchor model predicts the change since the last
+#: qualifying, and the worse that was, the more there is to win back.
+ONE_WAY = {"anchor": {**PLACE_RULES, "quali_pos_last": -1}, "direct": PLACE_RULES}
 
 RAW_COLUMNS = [
     "round",
@@ -368,6 +386,7 @@ def train_model(features, target_round, mode="anchor", profile="fast", previous=
     model, tuned = common.train_or_load(
         f"grid:{mode}", X, target, train["round"].to_numpy(),
         profile=profile, categorical_features=categorical,
+        monotonic=common.one_way(used, ONE_WAY[mode]),
         **common.round_fit_options(train["round"].to_numpy()))
     return model, train, used, tuned
 
