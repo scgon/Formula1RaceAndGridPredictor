@@ -175,7 +175,7 @@ start(async () => {
   let busy = false;
 
   const status = h("p", { class: "readout", role: "status" });
-  const lights = h("span", { class: "lights", hidden: true, "aria-hidden": "true" }, Array.from({ length: 5 }, () => h("i")));
+  const lap = document.querySelector(".lap"); // the page's own loader, used again for a prediction
   const results = h("div", { class: "bare" });
   const real = () => race.drivers.map((d) => d.driver);
   const keep = () => {
@@ -227,7 +227,7 @@ start(async () => {
     const task = { race, season: season.season, order: builder.order };
     busy = true;
     go.disabled = true;
-    lights.hidden = false;
+    lap.toggleAttribute("hidden", false);
     let failed = false;
     try {
       const result = await python.run({ season: task.season, round: race.round, order: task.order },
@@ -242,7 +242,7 @@ start(async () => {
       failed = true;
     }
     busy = false;
-    lights.hidden = true;
+    lap.toggleAttribute("hidden", true);
     idle();
     if (failed) status.textContent = "The prediction didn't finish. Check your connection and try again.";
     else results.querySelector("h2").scrollIntoView();
@@ -275,6 +275,7 @@ start(async () => {
   const known = index.seasons.includes(Number(year));
   await chooseSeason(known ? Number(year) : index.seasons.at(-1), known ? Number(round) : undefined,
     query.get("grid")?.split(","));
+  lap.toggleAttribute("hidden", true);
   show("F1 custom race",
     asphalt(h("h1", null, "Custom race"),
     h("p", null, "What if they had lined up differently? Take a real race, set your own grid, "
@@ -283,7 +284,7 @@ start(async () => {
     h("div", { class: "fill" }, h("span", null, "Set the grid to"),
       button("Real grid", () => fill(real())), byPoints, button("Reversed", () => fill(builder.order.reverse()))),
     builder.node,
-    h("div", { class: "run" }, go, lights, status)),
+    h("div", { class: "run" }, go, lap, status)),
     results,
     footer(index, "Everything on this page is worked out on your own device."));
   idle();
