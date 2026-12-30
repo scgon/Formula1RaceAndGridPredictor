@@ -100,6 +100,12 @@ def test_pages_share_the_navigation(page):
     assert [bool(here) for _, here in links] == [name == page for name in PAGES]
 
 
+def test_pages_share_the_loader():
+    loaders = {re.search(r'<svg class="lap".*?</svg>', (SITE / f"{page}.html").read_text(encoding="utf-8"), re.S)[0]
+               for page in PAGES}
+    assert len(loaders) == 1
+
+
 def test_cloudflare_headers_repeat_the_page_policy():
     page = re.search(r'Content-Security-Policy" content="([^"]+)"', (SITE / "index.html").read_text(encoding="utf-8"))[1]
     header = re.search(r"^  Content-Security-Policy: (.+)$", (SITE / "_headers").read_text(encoding="utf-8"), re.M)[1]
