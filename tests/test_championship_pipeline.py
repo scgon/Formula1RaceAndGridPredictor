@@ -336,6 +336,36 @@ def test_driver_snapshots_carry_h2h_circuit_and_mid_season_swap_handling():
     assert e_r2["rounds_done"] == 1  # one round of its own, not D's two
 
 
+def test_driver_who_misses_a_round_keeps_their_place():
+    """Points stay in the standings when a driver sits a round out, so the
+    champion can still be called; nobody appears before their first round."""
+    raw = _raw_season(rounds=4)
+    raw = raw[~((raw["driver"] == "A") & (raw["round"] == 3))]
+    raw = raw[~((raw["driver"] == "D") & (raw["round"] == 1))]
+    snap = pc.build_snapshots(raw, 2024, 4).set_index(["round", "driver"])
+    before, missed, back = (snap.loc[(rnd, "A")] for rnd in (2, 3, 4))
+    assert missed["points_so_far"] == before["points_so_far"] == 26
+    # B, the only one ahead, has 3 rounds of 10 points
+    assert missed["standings_pos"] == 2 and missed["round_points"] == 0
+    assert missed["event"] == "Round 3" and missed["rounds_remaining"] == 1
+    assert missed["rounds_done"] == 2 and back["rounds_done"] == 3
+    assert back["points_so_far"] == 39
+    assert (snap.loc[3, "gap_to_leader"] >= 0).all()
+    assert (1, "D") not in snap.index
+    assert snap["wins"].dtype.kind == "i"  # counts stay whole numbers
+    assert not snap.index.duplicated().any()
+
+
+def test_2020_champion_is_in_the_round_he_missed():
+    """Hamilton won the 2020 title and sat out round 16 (Sakhir)."""
+    data = pc.read_season_csv(2020)
+    features = pc.build_features([{"year": 2020, "data": data, "rounds_total": 17,
+                                   "complete": True}])
+    sakhir = features[features["round"] == 16].set_index("driver")
+    assert sakhir["final"].idxmax() == "HAM"
+    assert sakhir.loc["HAM", "standings_pos"] == 1
+
+
 def test_train_model_weights_recent_seasons_higher(monkeypatch, tmp_path):
     """Championship fits recency-weight their cross-season training pool:
     the newest complete season weighs 1.0 and earlier seasons decay."""
