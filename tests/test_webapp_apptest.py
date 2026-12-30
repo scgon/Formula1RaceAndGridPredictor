@@ -105,6 +105,16 @@ def test_race_page_full_run_on_a_completed_round():
     assert any("Review" in s.value for s in at.subheader)
     assert at.dataframe  # the prediction table rendered
     _assert_backtest_from_round_one(at, "race")
+    # retirement odds are on by default; off, the page predicts without them
+    assert any(s.value == "Chances" for s in at.subheader)
+    records = at.session_state["race_result"]["records"]
+    at.sidebar.toggle(key="race_retirement_odds").set_value(False)
+    at.sidebar.button(key="race_run").click()
+    at.run()
+    assert not at.exception and not at.error
+    assert not any(s.value == "Chances" for s in at.subheader)
+    assert "win_chance" not in at.session_state["race_result"]["blend"]
+    assert at.session_state["race_result"]["records"] != records
 
 
 @pytest.mark.slow

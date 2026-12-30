@@ -3,8 +3,8 @@
 ## Modeling
 
 - [ ] **Weather features** — air/track temp and rainfall from fastf1 `session.weather_data` for quali and race. Wet sessions are where the models most likely mispredict; also worth a "session was wet" flag as a training feature on past rounds.
-- [ ] **Prediction uncertainty** — quantile variants of the models (`HistGradientBoostingRegressor(loss="quantile")`); show a P10–P90 predicted range per driver in the app instead of a single position. A cheaper alternative: conformal intervals from the rolling backtest residuals.
-- [ ] **Retirement-aware race predictions** — condition the position models on the extras pipeline's first-DNF classifier and reliability features: for example, sample likely retirements and re-rank the survivors instead of leaving retirees at their timing positions.
+- [ ] **Prediction uncertainty** — quantile variants of the models (`HistGradientBoostingRegressor(loss="quantile")`); compare their P10–P90 range with the simulated one of `--retirement-odds`, which uses the same noise for every driver.
+- [ ] **Sharper win chances** — the simulated win chances (`retirements.chances`) are too cautious about favorites: drivers given 35-50% won 64% of the time in 2023-2026. The same noise for every driver is the likely cause; try less of it at the front, chosen on 2019-2022 (`experiments/retirement_odds`).
 - [ ] **More than one previous season (race/grid pipelines)** — `--train-seasons both` adds the season before; whether older ones help too is untested (`experiments/previous_season_training` compares setups).
 - [ ] **Learned ensemble weights** — replace the fixed 50/50 gain-or-anchor/direct blend with weights learned from strictly out-of-fold backtest predictions. Compare against the simple average to make sure the extra flexibility earns its keep.
 - [ ] **Monotonic constraints** — `HistGradientBoosting` accepts `monotonic_cst`: a worse grid slot should never improve the predicted finish, worse quali form never help. Cheap to try against the current unconstrained fits.
@@ -55,6 +55,5 @@
 - [ ] Penalty-aware grid prediction — announced engine/gearbox drops aren't in any fastf1 feed; a small hand-curated penalty overlay could correct the pre-race grid before the model runs.
 - [ ] Learning-to-rank formulation — pairwise/listwise objective on finishing order instead of per-driver regression (e.g. XGBoost `rank:pairwise`), matched to the rank-correlation metric the backtest already reports.
 - [ ] Constructors-title milestone — the champion extras model scores the drivers' title only; a team-level twin (labels derivable from the bundled race CSVs) would mirror it for the constructors'.
-- [ ] **Residual-based calibration of position models** — turn rolling backtest residuals into per-driver win/podium (and P10–P90 interval) probabilities.
 - [ ] **Championship scenario simulator** — simulate the remaining rounds from the race models to produce distributions of final points, title probabilities and possible clinch scenarios. Compare its title probabilities with the champion classifier rather than treating either as ground truth.
 - [ ] **Multi-round fantasy planner** — optimize a sequence of transfers and DRS boost choices over several upcoming races under the budget and transfer rules, instead of optimizing each roster in isolation.

@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 import predict_race
+import retirements
 import webapp_common as wc
 
 KIND = "race"
@@ -43,6 +44,7 @@ with st.sidebar:
     completed = wc.completed_round_numbers(schedule)
     selection = wc.target_selectbox(KIND, schedule, set(completed))
     train_seasons = wc.train_seasons_input(KIND)
+    retirement_odds = wc.retirement_odds_input(KIND)
     min_train = wc.first_backtest_control(
         KIND, completed, from_round_one=train_seasons == "both")
     from_start = wc.first_backtest_auto(KIND)
@@ -63,7 +65,7 @@ if reload_pressed:
 if run_pressed:
     result = wc.run_pipeline(KIND, year, st.session_state[VERSION_KEY],
                              force_refresh, selection, min_train, profile, train_seasons,
-                             from_start)
+                             from_start, retirement_odds)
     if "error" in result:
         st.session_state[ERROR_KEY] = result["error"]
     else:
@@ -84,7 +86,7 @@ if result is None:
     st.stop()
 
 if result["settings"] != (year, st.session_state[VERSION_KEY], force_refresh,
-                         selection, min_train, profile, train_seasons, from_start):
+                         selection, min_train, profile, train_seasons, from_start, retirement_odds):
     st.warning("Settings changed since the last run — press **Run prediction** to update the results.")
 
 # --- unpack the run --------------------------------------------------------
@@ -207,6 +209,31 @@ if mode == "post":
     actual_top3 = list(actual_rows.sort_values("finish")["driver"])
     st.info(f"**Actual podium:** {wc.drivers_md(actual_top3, driver_team, colors)}",
             icon=":material/emoji_events:")
+
+# --- chances ----------------------------------------------------------------
+if result["retirement_odds"]:
+    st.subheader("Chances")
+    chance_lane = "direct" if mode == "prequali" else "blended"
+    st.caption(f"From {retirements.DRAWS:,} simulated races ({chance_lane} model), in each of which "
+               "any car can retire. **Likely finish** covers the middle 80% of them. In backtests the "
+               "favorite won more often than the chance shown here.")
+    chance_rows = (gain if mode == "prequali" else blend).sort_values("pred_pos")
+    chances = pd.DataFrame({
+        "Predicted": chance_rows["pred_pos"].astype(int),
+        "Driver": chance_rows["driver"],
+        "Team": chance_rows["team"],
+        "Win": 100 * chance_rows["win_chance"],
+        "Podium": 100 * chance_rows["podium_chance"],
+        "Likely finish": [f"P{low} to P{high}" for low, high in
+                          zip(chance_rows["finish_low"], chance_rows["finish_high"])],
+        "Retires": 100 * chance_rows["retire_odds"],
+    }).reset_index(drop=True)
+    percent_fmt = lambda v: "<1%" if v < 0.5 else f"{v:.0f}%"
+    styled = chances.style.format({"Predicted": "P{:.0f}", "Win": percent_fmt,
+                                   "Podium": percent_fmt, "Retires": percent_fmt})
+    styled = styled.map(wc.position_css, subset=["Predicted"])
+    st.dataframe(wc.style_driver_team_columns(styled, chance_rows, colors),
+                 width="stretch", hide_index=True)
 
 # --- final predicted order diagram -----------------------------------------
 if mode == "prequali":

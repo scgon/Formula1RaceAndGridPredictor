@@ -122,7 +122,8 @@ def test_every_completed_round_is_exported(season, tmp_path, monkeypatch):
     # the first round has nothing before it; the eighth has not run
     assert [(r["round"], r["mode"]) for r in index["races"]] == [
         *((rnd, "post") for rnd in range(2, ROUNDS + 1)), (ROUNDS + 1, "prequali")]
-    assert len(runs) == 2  # shared by the completed rounds, then the upcoming one's own
+    # shared by the completed rounds, then the upcoming one's own; with and without retirement odds
+    assert len(runs) == 4
     # sharing changes nothing: a round exported alone gives the same file
     export_predictions.export_race(tmp_path / "one", rounds=[4])
     name = "2030-04.json"
@@ -219,7 +220,7 @@ def test_previous_season_is_kept_apart(season, tmp_path, monkeypatch, bundled):
     if bundled:
         old = _strict_load(tmp_path / "previous" / "race" / "index.json")
         assert (old["season"], old["previous"], old["next"]) == (2029, None, None)
-        assert {r["file"] for r in old["races"]} == {
+        assert {file for r in old["races"] for file in (r["file"], *r["no_odds"].values())} == {
             p.name for p in (tmp_path / "previous" / "race").glob("2029-*.json")}
         # kept on request, but only while it is the right season
         export, seasons = export_predictions.export_race, []
