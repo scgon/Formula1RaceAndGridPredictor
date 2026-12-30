@@ -18,7 +18,8 @@ async function main() {
   lap("packages");
 
   const years = [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026];
-  const files = ["pipelines/f1_common.py", "pipelines/predict_race.py",
+  const files = ["pipelines/f1_common.py", "pipelines/retirements.py",
+    "pipelines/milestone_odds.py", "pipelines/win_odds.py", "pipelines/predict_race.py",
     "pipelines/predict_custom_race.py", "experiments/browser_custom_race/bench.py",
     ...years.map((y) => `data/season_${y}.csv`)];
   for (const dir of ["pipelines", "data", "experiments/browser_custom_race"])

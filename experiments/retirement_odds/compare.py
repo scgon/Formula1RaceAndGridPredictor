@@ -57,7 +57,8 @@ def season(year):
     earlier = race.previous_season(year, 1, "both")
     records, drivers = [], []
     for odds in ("off", "on"):
-        features = race.add_retirement_odds(plain, year) if odds == "on" else plain
+        # add_odds alone: what the odds of winning add is measured in win_chances
+        features = retirements.add_odds(plain, year) if odds == "on" else plain
         for case, options in (("after quali", {"opener": earlier}),
                               ("both seasons", {"previous": earlier, "opener": earlier})):
             records += [{"year": year, "case": case, "odds": odds, **r}
@@ -67,7 +68,7 @@ def season(year):
                                                 race.MIN_TRAIN_ROUNDS, None, earlier)
             hidden = before_quali(plain, rnd)
             if odds == "on":
-                hidden = race.add_retirement_odds(hidden, year)
+                hidden = retirements.add_odds(hidden, year)
             pred = race.final_predictions(hidden, rnd, models="direct", previous=train_on)["direct"]
             pred = pred[pred["finish"].notna()]
             records.append({"year": year, "case": "before quali", "odds": odds, "round": rnd,

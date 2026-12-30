@@ -22,7 +22,8 @@ per track character, and the training fits weight recent rounds higher
 By default the predictions also allow for retirements (--retirement-odds, see
 retirements.py): the models learn from the drivers who reached the flag, and
 the order is each driver's average finish over simulated races in which cars
-retire. Everything below does this for a feature frame that has the
+retire. Each driver's chance to win comes from who won earlier races (see
+win_odds.py). Everything below does this for a feature frame that has the
 `retire_odds` column (add_retirement_odds) and nothing of it for one without.
 """
 
@@ -34,6 +35,7 @@ import pandas as pd
 
 import f1_common as common
 import retirements
+import win_odds
 from f1_common import fastf1  # None where it is not installed (see f1_common)
 
 MIN_TRAIN_ROUNDS = common.MIN_TRAIN_ROUNDS
@@ -345,8 +347,9 @@ def build_features(data):
 
 def add_retirement_odds(features, year):
     """`features` with each driver's odds of retiring, which switches the
-    predictions made from them to the retirement-aware version."""
-    return retirements.add_odds(features, year)
+    predictions made from them to the retirement-aware version, and their odds
+    of winning, which the simulated races are made to match."""
+    return win_odds.add_win_odds(retirements.add_odds(features, year), year)
 
 
 def usable_features(frame):
@@ -430,7 +433,8 @@ def add_chances(frame):
     range of finishes; unchanged without retirement odds."""
     if retirements.ODDS not in frame:
         return frame
-    chances = retirements.chances(frame["pace"], frame[retirements.ODDS])
+    chances = retirements.chances(frame["pace"], frame[retirements.ODDS],
+                                  frame[win_odds.WIN] if win_odds.WIN in frame else None)
     return frame.assign(**{name: values.to_numpy() for name, values in chances.items()})
 
 

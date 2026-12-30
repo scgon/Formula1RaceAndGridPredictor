@@ -31,6 +31,7 @@ The app and the CLI both use the same shared data-loading and training logic, so
 │   ├── f1_common.py               # shared data loading, feature building, tuning, reports
 │   ├── predict_race.py            # race pipeline
 │   ├── retirements.py             # retirement odds for the race pipeline
+│   ├── win_odds.py                # odds of winning for the race pipeline
 │   ├── predict_grid.py            # qualifying/grid pipeline
 │   ├── predict_championship.py    # championship standings pipeline
 │   ├── milestone_odds.py          # the models behind the milestones
@@ -289,7 +290,7 @@ Key behavior:
 - Uses two models: gain vs direct
 - A third **blended** prediction — the element-wise mean of both models' projected finishes, re-ranked — is computed whenever both models train (no fit of its own); `--models blend` reports it alone
 - Base comparison is grid order
-- Allows for retirements by default (`--retirement-odds on`): the models learn only from drivers who reached the flag, and the order is each driver's average finish over simulated races in which cars can retire. Every driver also gets a win chance, a podium chance, a likely range of finishes and the odds of retiring. `off` predicts the order without any of it
+- Allows for retirements by default (`--retirement-odds on`): the models learn only from drivers who reached the flag, and the order is each driver's average finish over simulated races in which cars can retire. Every driver also gets a win chance, a podium chance, a likely range of finishes and the odds of retiring. The win chances are fitted on who won every bundled race before (`pipelines/win_odds.py`), from the grid, the gap to pole and recent form, or before qualifying from recent form alone. `off` predicts the order without any of it
 - Supports three target modes:
   - post: review a completed round
   - pre: predict after qualifying when grid is known
