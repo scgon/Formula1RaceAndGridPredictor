@@ -1,6 +1,6 @@
 // Shared by every page: drawing helpers, charts, tables and the page loader.
 // The data is written by scripts/export_predictions.py.
-const SCHEMA = 2;
+const SCHEMA = 3;
 
 /** A readable name for every feature any of the models can report. */
 const FEATURES = {
@@ -703,9 +703,14 @@ export async function openIndex(folder, group) {
         ?? named("next", value) ?? named("latest", value) ?? list.at(-1)?.file ?? null;
     },
     load: (file) => load(`${base}/${file}`),
-    /** The race's file for the training seasons in the address, else `file`,
-        the default for that race. */
-    trained: (file) => index.races.find((r) => r.file === file).seasons?.[query.get("seasons")] ?? file,
+    /** The race's file for the training seasons and the retirement odds in
+        the address, else `file`, the default for that race. */
+    trained(file) {
+      const { seasons = {}, no_odds } = index.races.find((r) => r.file === file);
+      const choice = seasons[query.get("seasons")] ? query.get("seasons")
+        : Object.keys(seasons).find((key) => seasons[key] === file);
+      return (query.get("odds") === "off" ? no_odds?.[choice] : null) ?? seasons[choice] ?? file;
+    },
     /** The choice between them, where a race has both. */
     seasonSwitch(file, data) {
       const files = index.races.find((r) => r.file === file).seasons ?? {};
@@ -720,6 +725,21 @@ export async function openIndex(folder, group) {
         { name: `${index.season} only`, href: href("one"), here: !both },
         { name: `${index.season - 1} and ${index.season}`, href: href("both"), here: both }],
       `The usual choice for this round is ${files.one === file ? "one season" : "both seasons"}.`);
+    },
+    /** The race with or without retirement odds, where both exist. */
+    oddsSwitch(file, data) {
+      if (!index.races.find((r) => r.file === file).no_odds) return null;
+      const href = (off) => {
+        const next = new URLSearchParams(query);
+        off ? next.set("odds", "off") : next.delete("odds");
+        return `?${next}`;
+      };
+      return linkSwitch("Retirement odds", [
+        { name: "On", href: href(false), here: data.retirement_odds },
+        { name: "Off", href: href(true), here: !data.retirement_odds }],
+      data.retirement_odds
+        ? "The order is each driver's average finish over simulated races in which cars can retire."
+        : "The order takes no account of cars that may retire.");
     },
     /** Whether `file` is the latest one while there is no next one to show. */
     isLast: (value, file) => !archived && file === named("latest", value) && !named("next", value),

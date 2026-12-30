@@ -18,6 +18,12 @@ against whoever shared the garage that round. A circuit-type categorical
 (street / power / technical / balanced) lets the models weigh pace signals
 per track character, and the training fits weight recent rounds higher
 (recency_sample_weights) instead of counting every round equally.
+
+By default the predictions also allow for retirements (--retirement-odds, see
+retirements.py): the models learn from the drivers who reached the flag, and
+the order is each driver's average finish over simulated races in which cars
+retire. Everything below does this for a feature frame that has the
+`retire_odds` column (add_retirement_odds) and nothing of it for one without.
 """
 
 import argparse
@@ -27,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 import f1_common as common
+import retirements
 from f1_common import fastf1  # None where it is not installed (see f1_common)
 
 MIN_TRAIN_ROUNDS = common.MIN_TRAIN_ROUNDS
@@ -35,6 +42,9 @@ SEASON_CSV = "season_{year}.csv"
 #: models gain little from it once this season has rounds of its own (measured by
 #: experiments/previous_season_training).
 PREVIOUS_SEASON_UNTIL = 6
+#: Whether predictions allow for retirements unless told otherwise. On because
+#: it predicts the order better (measured by experiments/retirement_odds).
+RETIREMENT_ODDS = True
 #: Completed rounds needed before a prediction from this season alone.
 MIN_ROUNDS_ONE_SEASON = 1
 PRACTICE_BUFFER = timedelta(hours=2)
@@ -333,6 +343,12 @@ def build_features(data):
     return df
 
 
+def add_retirement_odds(features, year):
+    """`features` with each driver's odds of retiring, which switches the
+    predictions made from them to the retirement-aware version."""
+    return retirements.add_odds(features, year)
+
+
 def usable_features(frame):
     """FEATURES minus any column that is entirely NaN in `frame` — sklearn's
     HistGradientBoosting cannot fit a feature with no observed values (e.g.
@@ -371,10 +387,13 @@ def train_model(features, target_round, mode="gain", profile="fast", previous=No
     Training rows are weighted by recency (recent rounds count more); every
     fit goes through f1_common.train_or_load, which reuses an identical
     previously fitted model (f1_common's fitted-model cache) instead of
-    retraining.
+    retraining. With retirement odds the retired drivers' rows are left out:
+    their place says little about their pace.
     """
     train = common.training_rounds(features, target_round, previous)
     train = train[train["finish"].notna() & train["grid"].notna()]
+    if retirements.ODDS in features:
+        train = retirements.learnable(train)
     if train.empty:
         raise ValueError(f"no training data before round {target_round}"
                          + ("" if previous is not None else " in this season alone"))
@@ -393,6 +412,28 @@ def train_model(features, target_round, mode="gain", profile="fast", previous=No
     return model, train, used, tuned
 
 
+def rank_finishes(rows, projected):
+    """`rows` in predicted order from their projected finishes. With retirement
+    odds, `pace` keeps the projection (the finish of a car that lasts) and
+    `pred_finish` is the average finish once retirements are allowed for."""
+    rows = rows.copy()
+    if retirements.ODDS in rows:
+        rows["pace"] = projected
+        projected = retirements.expected_finish(projected, rows[retirements.ODDS])
+    rows["pred_finish"] = projected
+    rows["pred_pos"] = rows["pred_finish"].rank(method="first").astype(int)
+    return rows.sort_values("pred_pos")
+
+
+def add_chances(frame):
+    """A prediction frame with every driver's win and podium chance and likely
+    range of finishes; unchanged without retirement odds."""
+    if retirements.ODDS not in frame:
+        return frame
+    chances = retirements.chances(frame["pace"], frame[retirements.ODDS])
+    return frame.assign(**{name: values.to_numpy() for name, values in chances.items()})
+
+
 def predict_round(model, features, target_round, mode="gain", use_features=None):
     use_features = FEATURES if use_features is None else use_features
     rows = features[features["round"] == target_round].copy()
@@ -405,12 +446,7 @@ def predict_round(model, features, target_round, mode="gain", use_features=None)
         raise ValueError(f"round {target_round} has no rows to predict")
     rows = rows.sort_values(["grid", "driver_number"])
     rows["model_output"] = model.predict(rows[use_features].to_numpy(dtype=float))
-    if mode == "gain":
-        rows["pred_finish"] = rows["grid"] + rows["model_output"]
-    else:
-        rows["pred_finish"] = rows["model_output"]
-    rows["pred_pos"] = rows["pred_finish"].rank(method="first").astype(int)
-    return rows.sort_values("pred_pos")
+    return rank_finishes(rows, rows["model_output"] + (rows["grid"] if mode == "gain" else 0))
 
 
 def podium_points(pred_top3, actual_top3):
@@ -426,13 +462,13 @@ def blend_frames(gain, direct):
     re-ranked into finishing positions. Both frames must cover the same
     drivers (true whenever a grid exists, which is the only case the gain
     model runs in); a driver one lane somehow lacks keeps the other lane's
-    projection."""
-    direct_finish = gain["driver"].map(direct.set_index("driver")["pred_finish"])
-    blend = gain.copy()
-    blend["pred_finish"] = common.blend_scores(gain["pred_finish"].to_numpy(dtype=float),
-                                               direct_finish.to_numpy(dtype=float))
-    blend["pred_pos"] = blend["pred_finish"].rank(method="first").astype(int)
-    return blend.sort_values("pred_pos").reset_index(drop=True)
+    projection. With retirement odds the lanes' projections are averaged
+    before the retirements are allowed for, not after."""
+    projection = "pace" if "pace" in gain else "pred_finish"
+    direct_finish = gain["driver"].map(direct.set_index("driver")[projection])
+    return rank_finishes(gain, common.blend_scores(
+        gain[projection].to_numpy(dtype=float),
+        direct_finish.to_numpy(dtype=float))).reset_index(drop=True)
 
 
 def blend_record(rec, gain, direct, gain_train, direct_train, actual_top3,
@@ -668,8 +704,9 @@ def final_predictions(features, target, profile="fast", models="both", previous=
     underlying models and reports their blend) — the bundle contains only
     the selected models' keys (a pre-quali target has no grid to anchor the
     gain model to, so callers pass models="direct" there, and no blend
-    exists without both lanes). Prints one live progress line per trained
-    model (streamed into the web app's download log).
+    exists without both lanes). Features with retirement odds also give every
+    frame the drivers' chances (see add_chances). Prints one live progress
+    line per trained model (streamed into the web app's download log).
     """
     tune_note = " (tuning hyperparameters)" if profile == "optimized" else ""
     bundle = {}
@@ -700,6 +737,9 @@ def final_predictions(features, target, profile="fast", models="both", previous=
                                            .map(blend.set_index("driver")["pred_pos"])
                                            .to_numpy())
         bundle["blend"] = blend
+    for lane in ("gain", "direct", "blend"):
+        if lane in bundle:
+            bundle[lane] = add_chances(bundle[lane])
     return bundle
 
 
@@ -798,6 +838,7 @@ def final_report(features, year, target, event_name, mode, profile="fast", model
             print(f"Predicted winner (direct model) : {direct_order.iloc[0]['driver']}")
         if with_blend:
             print(f"Predicted winner (blend model)  : {pred['blend'].iloc[0]['driver']}")
+    chances_report(pred)
     train = pred["train"]
     if profile == "optimized":
         untuned = "fast defaults (no clearly better combination found)"
@@ -817,6 +858,21 @@ def final_report(features, year, target, event_name, mode, profile="fast", model
                                  train[pred["direct_features"]].to_numpy(dtype=float),
                                  train["finish"].to_numpy(dtype=float),
                                  "direct", width=22)
+
+
+def chances_report(pred):
+    """Print the simulated chances of the most complete model trained."""
+    lane = next(name for name in ("blend", "direct", "gain") if name in pred)
+    if "win_chance" not in pred[lane]:
+        return
+    print(f"\nChances over {retirements.DRAWS:,} simulated races ({lane} model):")
+    print(f"{'':>4}  {'driver':<6} {'win':>5} {'podium':>7} {'likely finish':>14} {'retires':>8}")
+    for row in pred[lane].itertuples():
+        likely = f"P{row.finish_low}-P{row.finish_high}"
+        win, podium, out = ("<1%" if value < 0.005 else f"{value:.0%}" for value in
+                            (row.win_chance, row.podium_chance, row.retire_odds))
+        print(f"{'P' + str(row.pred_pos):>4}  {row.driver:<6} {win:>5} "
+              f"{podium:>7} {likely:>14} {out:>8}")
 
 
 def practice_done_by(row, now):
@@ -932,6 +988,11 @@ def main():
     parser.add_argument("--refresh", action="store_true",
                         help="re-download season data, ignoring the local cache")
     common.add_train_seasons_args(parser, f"adds it for the first {PREVIOUS_SEASON_UNTIL} rounds only")
+    parser.add_argument("--retirement-odds", choices=("on", "off"),
+                        default="on" if RETIREMENT_ODDS else "off",
+                        help="'on' learns from the drivers who reached the flag and simulates "
+                             "races in which cars retire, for the order and for each driver's "
+                             "chances; 'off' predicts the order without them (default: %(default)s)")
     common.add_verbosity_args(parser)
     common.add_model_cache_args(parser)
     args = parser.parse_args()
@@ -953,6 +1014,8 @@ def main():
     target, mode, event_name = resolve_target(args, year, schedule, data)
     data, mode = add_upcoming_round(data, year, target, mode, event_name)
     features = build_features(data)
+    if args.retirement_odds == "on":
+        features = add_retirement_odds(features, year)
     n_rounds = features["round"].nunique()
     print(f"\nDataset: {n_rounds} rounds, {len(features)} driver-race records")
     previous = previous_season(year, target, args.train_seasons)
@@ -960,6 +1023,7 @@ def main():
         raise SystemExit(f"round {target} has no earlier round to learn from - it needs "
                          f"--train-seasons both and the {year - 1} data")
     print("Training on: " + (f"{year} only" if previous is None else f"{year - 1} and {year}"))
+    print(f"Retirement odds: {args.retirement_odds}")
     print(f"Features: {', '.join(FEATURES)}")
 
     backtest_report(backtest_records(features, args.min_train_rounds, args.model, args.models,

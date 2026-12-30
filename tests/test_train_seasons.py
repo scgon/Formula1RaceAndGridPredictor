@@ -130,6 +130,21 @@ def test_export_offers_both_choices(bundled, tmp_path):
             assert payload["round"] == race["round"]
             assert payload["training"]["seasons"] == ([2029] if choice == "both" else []) + ([2030] if race["round"] > 1 else [])
             assert payload["training"]["train_rounds"] == race["round"] - 1 + (ROUNDS if choice == "both" else 0)
+    # and every one of those without retirement odds
+    assert by_round[1]["no_odds"] == {"both": "2030-01-no-odds.json"}
+    assert by_round[7]["no_odds"] == {"one": "2030-07-no-odds.json", "both": "2030-07-both-no-odds.json"}
+    chances = {"win_chance", "podium_chance", "finish_low", "finish_high"}
+    for race in index["races"]:
+        assert set(race["no_odds"]) == set(race["seasons"])
+        for field, on in (("seasons", True), ("no_odds", False)):
+            for choice, file in race[field].items():
+                payload = json.loads((tmp_path / "race" / file).read_text())
+                assert (payload["round"], payload["retirement_odds"]) == (race["round"], on)
+                assert payload["training"]["seasons"][0] == (2029 if choice == "both" else 2030)
+                for driver in payload["drivers"]:
+                    assert (driver["retire_odds"] is not None) == on
+                    for prediction in driver["predictions"].values():
+                        assert chances <= set(prediction) if on else not chances & set(prediction)
 
 
 def test_grid_export_defaults_to_both(bundled, tmp_path):
@@ -137,6 +152,7 @@ def test_grid_export_defaults_to_both(bundled, tmp_path):
     assert [r["seasons"] for r in index["races"][:3]] == [
         {"both": "2030-01.json"}, {"both": "2030-02.json"},
         {"one": "2030-03-one.json", "both": "2030-03.json"}]
+    assert not any("no_odds" in r for r in index["races"])  # qualifying has no retirements
 
 
 @pytest.mark.parametrize("kind", MODULES)

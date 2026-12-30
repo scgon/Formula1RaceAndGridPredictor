@@ -367,11 +367,12 @@ def prepare_features(kind, season, target, mode, event_name, milestone=None):
 
 
 def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
-                 profile="fast", train_seasons="auto", from_start=False):
+                 profile="fast", train_seasons="auto", from_start=False, retirement_odds=False):
     """Execute the full pipeline once with the given settings. train_seasons
     is the CLI's --train-seasons choice (see train_seasons_input). from_start
     (the first backtest round left on Auto) lets the backtest's first rounds,
     which this season alone cannot train, learn from the previous season.
+    retirement_odds is the CLI's --retirement-odds, for the race only.
 
     Returns a render bundle for the page (stored in st.session_state by the
     caller), or {"error": message} when the run failed. Download progress is
@@ -396,6 +397,8 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
                 min_train=min_train)
             prep = prepare_features(kind, season, target, mode, event_name)
             features = prep["features"]
+            if retirement_odds:
+                features = mod.add_retirement_odds(features, used_year)
             # a race pre target whose qualifying results the provider has
             # not ingested yet downgrades to prequali: no grid to anchor
             # the gain model to, so only the direct model runs
@@ -434,10 +437,11 @@ def run_pipeline(kind, year, data_version, force_refresh, selection, min_train,
                 "for the grid-anchored forecast.")
         return {
             "settings": (year, data_version, force_refresh, selection, min_train, profile,
-                         train_seasons, from_start),
+                         train_seasons, from_start, retirement_odds),
             "requested_year": year,
             "year": used_year,
             "both_seasons": previous is not None,
+            "retirement_odds": retirement_odds,
             "entrants_assumed": bool(target == 1 and entrants_assumed(features)),
             "target": target,
             "mode": mode,
@@ -835,6 +839,17 @@ def train_seasons_input(kind):
              "predicted one. In backtests the previous season made qualifying predictions "
              "clearly better and race predictions only slightly.")
     return options[choice]
+
+
+def retirement_odds_input(kind):
+    """Sidebar toggle for the race page (the CLI --retirement-odds flag)."""
+    return st.toggle(
+        "Retirement odds", value=MODULES[kind].RETIREMENT_ODDS, key=f"{kind}_retirement_odds",
+        help="On: the models learn from the drivers who reached the flag, and the order is each "
+             "driver's average finish over simulated races in which cars retire. It also gives "
+             "every driver a win and podium chance. On by default because it predicted the order "
+             "better in backtests: 3.17 places off on average against 3.27, over the 93 races "
+             "of 2023 to 2026.")
 
 
 def train_seasons_caption(result):

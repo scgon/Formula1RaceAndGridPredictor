@@ -3,6 +3,7 @@
     site/data/{race,grid,championship,extras,fantasy}/index.json
     site/data/{race,grid,fantasy}/{year}-{round}.json
     site/data/{race,grid}/{year}-{round}-{one|both}.json  the other training seasons
+    site/data/race/{year}-{round}[-{one|both}]-no-odds.json  without retirement odds
     site/data/championship/{year}-{round}-{drivers|constructors}.json
     site/data/extras/{year}-{round}-{milestone}.json
     site/data/custom/{year}.json and site/data/custom/app/
@@ -30,7 +31,9 @@ only.
 A race or qualifying is predicted twice where possible: from its season's
 rounds only ("one") and with the whole season before added ("both"). The file
 without a suffix is the pipeline's default for that round; the index entry's
-`seasons` names the file of each.
+`seasons` names the file of each. A race is also predicted with and without
+retirement odds (predict_race --retirement-odds): the default has no suffix, and
+the entry's `no_odds` names the files without them the way `seasons` does.
 
 The numbers are the ones the web app shows at its default settings (fast
 profile, default first backtest round, $100M fantasy budget). Each pipeline
@@ -51,6 +54,7 @@ import shutil
 import sys
 import traceback
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -75,7 +79,7 @@ import predict_race
 import webapp_common
 
 #: Bump when a field is renamed, removed or changes meaning.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PROFILE = "fast"
 DECIMALS = 4  # enough to reproduce every displayed number; keeps files small
 
@@ -154,8 +158,10 @@ def driver_rows(pred, colors):
     """One entry per driver in predicted order (of the gain model, or of the
     direct model when there is no grid), with every lane's prediction."""
     lanes = [lane for lane in ("gain", "direct", "blend") if lane in pred]
-    predictions = lane_predictions({lane: pred[lane] for lane in lanes}, "driver",
-                                   {"position": "pred_pos", "projected_finish": "pred_finish"})
+    fields = {"position": "pred_pos", "projected_finish": "pred_finish"}
+    fields.update({name: name for name in ("win_chance", "podium_chance", "finish_low", "finish_high")
+                   if name in pred[lanes[0]]})
+    predictions = lane_predictions({lane: pred[lane] for lane in lanes}, "driver", fields)
     return lanes, [{
         "driver": row.driver,
         "team": row.team,
@@ -163,6 +169,8 @@ def driver_rows(pred, colors):
         "grid": position(row.grid),
         "finish": position(row.finish),
         "status": row.status if isinstance(row.status, str) and row.status else None,
+        # the same whichever model predicts; None without retirement odds
+        "retire_odds": getattr(row, "retire_odds", None),
         "predictions": predictions[row.driver],
     } for row in pred[lanes[0]].itertuples()]
 
@@ -186,7 +194,7 @@ def backtest_summary(records):
 
 
 def race_payload(data, year, schedule, *, rnd=None, colors=None, shared=None, previous=None,
-                 opener=None):
+                 opener=None, retirement_odds=predict_race.RETIREMENT_ODDS):
     """The JSON document for one race; rnd=None means the next race. `previous`
     holds the features of the season before, to train on them too; `opener`
     the same features, for the backtest's first rounds only (see
@@ -194,6 +202,8 @@ def race_payload(data, year, schedule, *, rnd=None, colors=None, shared=None, pr
     target, mode, event = resolve(predict_race, data, year, schedule, rnd)
     data, resolved_mode = predict_race.add_upcoming_round(data, year, target, mode, event)
     features = predict_race.build_features(data)
+    if retirement_odds:
+        features = predict_race.add_retirement_odds(features, year)
     records = season_backtest(shared, mode, lambda: predict_race.backtest_records(
         features, predict_race.MIN_TRAIN_ROUNDS, PROFILE, previous=previous, opener=opener))
     pred = predict_race.final_predictions(
@@ -210,6 +220,7 @@ def race_payload(data, year, schedule, *, rnd=None, colors=None, shared=None, pr
         "mode": resolved_mode,
         # qualifying has run but its results are not published yet
         "grid_pending": mode == "pre" and resolved_mode == "prequali",
+        "retirement_odds": retirement_odds,
         "lanes": lanes,
         "drivers": drivers,
         "actual_podium": list(actual.sort_values("finish")["driver"]) or None,
@@ -565,12 +576,14 @@ def write_export(folder, payloads, latest, upcoming, season, first_round, varian
     """Write the prediction files, then the index naming them. Early in a
     season there may be none; the page then says that they start by
     `first_round`, the first round that can be reviewed. `variants` maps the
-    file of a payload to {"one" or "both": (file, payload)}."""
+    file of a payload to its versions, by the index field that lists them:
+    {"seasons" or "no_odds": {"one" or "both": (file, payload)}}."""
     for payload in payloads:
         write_json(folder / file_name(payload), payload)
-    for choices in (variants or {}).values():
-        for file, payload in choices.values():
-            write_json(folder / file, payload)
+    for versions in (variants or {}).values():
+        for files in versions.values():
+            for file, payload in files.values():
+                write_json(folder / file, payload)
     keys = ("season", "round", "event", "championship", "milestone", "mode")
     index = {
         "schema_version": SCHEMA_VERSION,
@@ -581,8 +594,8 @@ def write_export(folder, payloads, latest, upcoming, season, first_round, varian
         "latest": latest,
         "next": upcoming,
         "races": [{**{key: p[key] for key in keys if key in p}, "file": file_name(p),
-                   **({"seasons": {choice: file for choice, (file, _)
-                                   in variants[file_name(p)].items()}} if variants else {})}
+                   **{field: {choice: file for choice, (file, _) in files.items()}
+                      for field, files in (variants or {}).get(file_name(p), {}).items() if files}}
                   for p in payloads],
     }
     write_json(folder / "index.json", index)
@@ -613,14 +626,17 @@ def export_weekends(kind, module, build, out, year, rounds, before=1):
                         file_name(upcoming) if upcoming else None, year, before + 1)
 
 
-def export_by_seasons(kind, module, build, out, year, rounds):
+def export_by_seasons(kind, module, build, out, year, rounds, other=None):
     """Like export_weekends, for the pipelines that can add the season before
-    to their training set: each round is predicted with and without it."""
+    to their training set: each round is predicted with and without it. `other`
+    builds a second version of every one of those predictions, as
+    (index field, file suffix, build)."""
     year, schedule, data = load_season(module, year)
     colors = season_colors(year)
     earlier = module.previous_season(year, 1, "both")
     completed = sorted(int(rnd) for rnd in data["round"].unique())
-    shared = {"one": {}, "both": {}}
+    shared = {}  # the season's backtest, per training seasons and version
+    versions = [("seasons", "", build)] + ([other] if other else [])
     payloads, variants = [], {}
 
     def add(rnd):
@@ -639,22 +655,22 @@ def export_by_seasons(kind, module, build, out, year, rounds):
                    else "one")
         if default not in choices:
             default = choices[0]
-        files = {}
-        for choice in choices:
-            payload = build(data, year, schedule, rnd=rnd, colors=colors,
-                            shared=shared[choice] if rnd else None,
-                            previous=earlier if choice == "both" else None,
-                            # the backtest's first rounds learn from the season
-                            # before whatever the choice: this season alone has
-                            # too few races before them
-                            opener=earlier)
-            name = file_name(payload)
-            if choice == default:
-                payloads.append(payload)
-                main = name
-            else:
-                name = name.replace(".json", f"-{choice}.json")
-            files[choice] = (name, payload)
+        files = {field: {} for field, _, _ in versions}
+        for field, suffix, version in versions:
+            for choice in choices:
+                payload = version(data, year, schedule, rnd=rnd, colors=colors,
+                                  shared=shared.setdefault((field, choice), {}) if rnd else None,
+                                  previous=earlier if choice == "both" else None,
+                                  # the backtest's first rounds learn from the season
+                                  # before whatever the choice: this season alone has
+                                  # too few races before them
+                                  opener=earlier)
+                name = file_name(payload)
+                if field == "seasons" and choice == default:
+                    payloads.append(payload)
+                    main = name
+                name = name.replace(".json", ("" if choice == default else f"-{choice}") + f"{suffix}.json")
+                files[field][choice] = (name, payload)
         variants[main] = files
         return main
 
@@ -668,7 +684,8 @@ def export_by_seasons(kind, module, build, out, year, rounds):
 
 
 def export_race(out, year=None, rounds=None):
-    return export_by_seasons("race", predict_race, race_payload, out, year, rounds)
+    return export_by_seasons("race", predict_race, race_payload, out, year, rounds,
+                             ("no_odds", "-no-odds", partial(race_payload, retirement_odds=False)))
 
 
 def export_grid(out, year=None, rounds=None):
@@ -747,7 +764,7 @@ def next_sprint(schedule):
 
 
 #: What the custom-race pipeline needs to run, next to the season CSVs.
-CUSTOM_MODULES = ("f1_common.py", "predict_race.py", "predict_custom_race.py")
+CUSTOM_MODULES = ("f1_common.py", "retirements.py", "predict_race.py", "predict_custom_race.py")
 
 
 def custom_payload(season, colors):

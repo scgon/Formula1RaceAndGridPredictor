@@ -30,6 +30,7 @@ The app and the CLI both use the same shared data-loading and training logic, so
 ├── pipelines/
 │   ├── f1_common.py               # shared data loading, feature building, tuning, reports
 │   ├── predict_race.py            # race pipeline
+│   ├── retirements.py             # retirement odds for the race pipeline
 │   ├── predict_grid.py            # qualifying/grid pipeline
 │   ├── predict_championship.py    # championship standings pipeline
 │   ├── predict_extras.py          # milestone pipeline
@@ -248,6 +249,7 @@ Common flags:
 --models {both,remaining,direct,blend} # championship pipeline
 --models {both,delta,direct,blend}     # fantasy pipeline
 --train-seasons {auto,one,both}         # race and grid pipelines, see below
+--retirement-odds {on,off}              # race pipeline, see its section below
 --refresh
 --min-train-rounds N
 --no-model-cache
@@ -286,11 +288,14 @@ Key behavior:
 - Uses two models: gain vs direct
 - A third **blended** prediction — the element-wise mean of both models' projected finishes, re-ranked — is computed whenever both models train (no fit of its own); `--models blend` reports it alone
 - Base comparison is grid order
+- Allows for retirements by default (`--retirement-odds on`): the models learn only from drivers who reached the flag, and the order is each driver's average finish over simulated races in which cars can retire. Every driver also gets a win chance, a podium chance, a likely range of finishes and the odds of retiring. `off` predicts the order without any of it
 - Supports three target modes:
   - post: review a completed round
   - pre: predict after qualifying when grid is known
   - prequali: predict before qualifying; the direct model runs alone because there is no grid to anchor the gain model to (so there is no blend either)
 - Trains with rolling historical backtests and reports MAE, podium hit rate, rank correlation, etc.
+
+Over the 93 races of 2023 to 2026, retirement odds brought the blended model's average miss from 3.27 to 3.17 places, with an improvement in every season (small in 2026). Compare them yourself with `python -u experiments/retirement_odds/compare.py`.
 
 It is designed to work even when qualifying has not happened yet: the prequali mode uses practice and season-form data without a grid.
 
@@ -577,7 +582,7 @@ The project includes a `TODO.md` with the active backlog, including ideas such a
 
 - weather and track-condition features
 - prediction uncertainty ranges (quantile models or conformal intervals)
-- conditioning the position models on the first-DNF classifier
+- retirement-aware race predictions (done: `--retirement-odds`)
 - cross-season training for the race and grid pipelines (done: the previous season, `--train-seasons`)
 - rookie / driver-change handling (done: driver history keyed on three-letter code; rounds-before experience feature)
 - circuit-type features (done: 4-way venue clustering with fixed categorical encoding)

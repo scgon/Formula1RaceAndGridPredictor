@@ -18,6 +18,9 @@ const EXPLAIN = {
   pending: "Qualifying is done but its results aren't published yet. Until they are, the direct model predicts alone, without a grid.",
 };
 
+/** A chance as a whole percentage, without calling a small one impossible. */
+const chance = (value) => (value < 0.005 ? "<1%" : percent(value));
+
 const retired = (d) => d.status !== null && !/^(finished|lapped|\+)/i.test(d.status);
 
 function describe(d, lane) {
@@ -65,6 +68,26 @@ function raceTable(race, lane) {
   return sortableTable(["Driver", "Team"], columns, race.drivers,
     (d) => [h("th", { scope: "row" }, driverTag(race, d.driver)), td(d.team)],
     post ? columns.length - 2 : race.lanes.indexOf(lane));
+}
+
+/** What the simulated races say about each driver. */
+function chancesSection(race, lane) {
+  if (!race.retirement_odds) return null;
+  const of = (d) => d.predictions[lane];
+  return h("section", null, h("h2", null, "Chances"),
+    h("p", null, `From many simulated races by the ${MODELS[lane].name.toLowerCase()} model, in each of which any car can retire. `
+      + "The likely finish covers the middle 80% of them."),
+    sortableTable(["Driver", "Team"], [
+      { name: "Win", get: (d) => of(d).win_chance, show: chance, high: true },
+      { name: "Podium", get: (d) => of(d).podium_chance, show: chance, high: true },
+      { name: "Average finish", get: (d) => of(d).projected_finish, show: (v) => v.toFixed(1) },
+      { name: "Likely finish", get: (d) => of(d).finish_low, key: (d) => of(d).finish_low + of(d).finish_high / 100,
+        show: (low, d) => `${place(low)} to ${place(of(d).finish_high)}` },
+      { name: "Retires", get: (d) => d.retire_odds, show: chance, high: true },
+    ], race.drivers, (d) => [h("th", { scope: "row" }, driverTag(race, d.driver)), td(d.team)], 2),
+    h("p", { class: "quiet", style: { marginTop: ".5rem" } },
+      "The odds of retiring come from how often cars, and those of each team, have retired lately, and from the starting place. "
+      + "In past seasons the favorite won more often than the chance shown here."));
 }
 
 function record(race, lane, compare) {
@@ -154,10 +177,12 @@ start(async () => {
       openerNotice(race),
       modelSwitch(MODELS, race.lanes, state),
       files.seasonSwitch(file, race),
+      files.oddsSwitch(file, race),
       h("div", { class: "lead scored" }, h("div", null, readout, chart(race, lane, compared(MODELS, race.lanes, state), readout)),
         h("aside", null, podiumPicks(race, lane)))),
       h("section", null, h("h2", null, race.mode === "post" ? "Predictions against the result" : "Full prediction"),
         raceTable(race, lane)),
+      chancesSection(race, lane),
       record(race, lane, compared(MODELS, race.lanes, state)),
       podiumSection(race, lane, compared(MODELS, race.lanes, state)),
       importance(Object.fromEntries(Object.entries(race.importance).map(([m, list]) => [`${MODELS[m].name} model`, list])),
