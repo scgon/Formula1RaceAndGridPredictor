@@ -32,7 +32,7 @@ MILESTONE_OPTIONS = {spec["label"]: name for name, spec in predict_extras.TARGET
 st.title("Milestones & Extras: one model, one pick")
 st.caption("Eight small models, each predicting a single weekend milestone instead of a "
            "full order — pick one in the sidebar and only it runs. **Pole position** uses "
-           "day-before-quali information only (FP1/FP2 and recent qualifying), so it can "
+           "practice (FP3 too, once it has run) and recent qualifying, so it can "
            "predict before qualifying runs. **Race winner**, **Race podium** and "
            "**Fastest lap** use the grid, the gap to pole and recent races; **First "
            "retirement** uses the race page's retirement odds. **Sprint pole** and "

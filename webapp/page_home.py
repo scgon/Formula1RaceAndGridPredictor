@@ -123,7 +123,7 @@ with extras_col:
     st.markdown(
         "Eight small models, each predicting one weekend milestone — pick one and "
         "only it runs.\n\n"
-        "- **Pole position** — day-before-quali information (FP1/FP2, recent qualifying)\n"
+        "- **Pole position** — practice (FP3 too, once it has run) and recent qualifying\n"
         "- **Race winner** — from the grid, the gap to pole and recent races\n"
         "- **Race podium** — every driver's percent chance of a top-three finish; the best three are the picks\n"
         "- **First retirement** — from the race page's retirement odds\n"

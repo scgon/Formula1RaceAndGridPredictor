@@ -11,8 +11,8 @@ milestone_odds: they score the drivers of one session against each other, so
 the chances add up to one winner (three podium places), and learn from every
 bundled season (past_seasons).
 
-What a model may know follows the weekend. The pole model uses day-before-quali
-information only (FP1/FP2 and past qualifying form), so it never needs the
+What a model may know follows the weekend. The pole model uses past qualifying
+form and practice (FP1/FP2, and FP3 once it has run), so it never needs the
 target round's qualifying and runs in three modes: "post" reviews a completed
 round, "pre" predicts after qualifying (the pole flag is known, so the call is
 scored) and "prequali" predicts before qualifying — entrants come from practice
@@ -53,10 +53,12 @@ import milestone_odds
 MIN_TRAIN_ROUNDS = common.MIN_TRAIN_ROUNDS
 PRACTICE_BUFFER = timedelta(hours=2)
 
-PRACTICE_SESSIONS_QUALI = ("FP1", "FP2")   # pole model: day-before-quali only
+PRACTICE_SESSIONS_QUALI = ("FP1", "FP2")   # pole models: the day before qualifying
+PRACTICE_SESSIONS_FP3 = ("FP3",)           # pole model: hours before, not on sprint weekends
 PRACTICE_SESSIONS_RACE = ("FP1", "FP2", "FP3")  # race milestones: pre-race
 
 FP12_COLS = ["fp12_race_pace_delta", "fp12_best_delta", "fp12_laps"]
+FP3_COLS = ["fp3_best_delta"]
 FP_COLS = ["fp_race_pace_delta", "fp_best_delta", "fp_laps"]
 SPRINT_QUALI_COLS = ["sprint_quali_pos", "sprint_quali_delta"]
 SPRINT_RACE_COLS = ["sprint_finish", "sprint_gain"]
@@ -79,7 +81,7 @@ RAW_COLUMNS = [
     "dnf",
     "first_dnf",
     "fastest_lap",
-] + FP12_COLS + FP_COLS + SPRINT_QUALI_COLS + SPRINT_RACE_COLS
+] + FP12_COLS + FP3_COLS + FP_COLS + SPRINT_QUALI_COLS + SPRINT_RACE_COLS
 
 TARGETS = {
     "pole": {
@@ -90,9 +92,9 @@ TARGETS = {
         # qualifying, so this model can also predict a round before its
         # qualifying has run (the race milestones need the grid and cannot)
         "prequali": True,
-        "features": milestone_odds.QUALI_INPUTS,
+        "features": milestone_odds.POLE_INPUTS,
         "model": milestone_odds.PlaceOdds,
-        "options": {"depth": 3},
+        "options": {"depth": 3, "optional": milestone_odds.POLE_INPUTS[-1:]},
         "baseline_sort": (("quali_form_season", True), ("driver_number", True)),
         "baseline_note": "best average qualifying position this season",
         "pre_scored": True,
@@ -275,6 +277,11 @@ def merge_practice(frame, year, round_number, mirror_only=False):
     if not fp12.empty:
         for col in FP12_COLS:
             frame[col] = frame["driver_number"].map(fp12[col.replace("fp12_", "fp_", 1)])
+    fp3 = common.practice_features(year, round_number, PRACTICE_SESSIONS_FP3,
+                                   mirror_only=mirror_only)
+    if not fp3.empty:
+        for col in FP3_COLS:
+            frame[col] = frame["driver_number"].map(fp3[col.replace("fp3_", "fp_", 1)])
     fp = common.practice_features(year, round_number, PRACTICE_SESSIONS_RACE,
                                   mirror_only=mirror_only)
     if not fp.empty:
@@ -608,7 +615,8 @@ def _bundled_milestones(year):
     key = ["round", "driver_number"]
     from_quali = {"quali_pos": "quali_pos", "sprint_quali_pos": "sprint_quali_pos",
                   "sprint_quali_delta": "sprint_quali_delta", "fp_race_pace_delta": "fp12_race_pace_delta",
-                  "fp_best_delta": "fp12_best_delta", "fp_laps": "fp12_laps"}
+                  "fp_best_delta": "fp12_best_delta", "fp_laps": "fp12_laps",
+                  "fp3_best_delta": "fp3_best_delta"}
     data = race.drop(columns="sprint_quali_pos").merge(
         quali[key + list(from_quali)].rename(columns=from_quali), on=key, how="left")
     data["pole"] = (data["quali_pos"] == 1).astype(int)

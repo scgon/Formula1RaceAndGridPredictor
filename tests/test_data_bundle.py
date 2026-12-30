@@ -68,6 +68,16 @@ def test_race_and_qualifying_files_agree_on_every_round():
             assert differ.empty, f"{year}: {col} differs for {differ.values.tolist()}"
 
 
+def test_milestone_and_qualifying_files_agree_on_final_practice():
+    for path in _bundled("extras_season_"):
+        quali_path = f1_common.DATA_DIR / path.name.replace("extras", "quali")
+        extras, quali = (pd.read_csv(p, dtype={"driver_number": str}) for p in (path, quali_path))
+        both = extras.merge(quali, on=["round", "driver_number"], suffixes=("_extras", "_quali"))
+        assert len(both) == len(extras)
+        known = both.dropna(subset=["fp3_best_delta_extras", "fp3_best_delta_quali"])
+        assert not known.empty and (known["fp3_best_delta_extras"] == known["fp3_best_delta_quali"]).all()
+
+
 def test_team_colors_bundle_is_wellformed():
     frame = pd.read_csv(f1_common.TEAM_COLORS_CSV)
     assert list(frame.columns) == ["year", "team", "color"]

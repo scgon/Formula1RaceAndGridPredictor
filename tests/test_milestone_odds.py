@@ -91,6 +91,37 @@ def test_chances_add_up_to_the_places_there_are(season, milestone):
     assert np.isfinite(importance[["importance", "std"]].to_numpy()).all()
 
 
+def _pole_chances(features, history, inputs=None):
+    options = {"depth": 3} if inputs else predict_extras.TARGETS["pole"]["options"]
+    model = odds.PlaceOdds(features, "pole", history, inputs or odds.POLE_INPUTS, **options)
+    rows = predict_extras.target_rows(features, 12, "pole")
+    return predict_extras.predict_round(model, rows)[0].set_index("driver")["probability"].sort_index()
+
+
+def test_the_pole_does_without_final_practice_where_there_was_none(season, monkeypatch):
+    """Before FP3, and on a sprint weekend, the other inputs count as if the
+    model had never heard of it."""
+    features, history = season
+    friday = features.copy()
+    friday.loc[friday["round"] == 12, "fp3_best_delta"] = np.nan
+    before = _pole_chances(friday, history)
+    after = _pole_chances(features, history)
+    assert (after - before).abs().max() > 0.01
+    # the same model without the input at all
+    everything = odds.sessions
+    monkeypatch.setattr(odds, "sessions", lambda *args: everything(*args).drop(columns="fp3_best_delta"))
+    never = _pole_chances(friday, history, odds.QUALI_INPUTS)
+    assert before.to_numpy() == pytest.approx(never.to_numpy(), abs=1e-9)
+
+
+def test_a_fast_final_practice_raises_the_pole_chance(season):
+    features, history = season
+    slow, fast = features.copy(), features.copy()
+    driver = (features["round"] == 12) & (features["driver"] == "RUS")
+    slow.loc[driver, "fp3_best_delta"], fast.loc[driver, "fp3_best_delta"] = 0.8, 0.0
+    assert _pole_chances(fast, history)["RUS"] > _pole_chances(slow, history)["RUS"]
+
+
 def test_the_front_row_matters_most_to_the_winner(season):
     pred = predict_extras.final_predictions(season[0], 13, "winner", season[1])
     assert pred["model"].importance()["importance"].min() > -0.05

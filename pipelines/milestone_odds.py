@@ -32,7 +32,7 @@ RIDGE = 3.0
 #: Rounds after which an earlier result counts for half in a driver's or team's form.
 QUALI_HALF_LIFE, RACE_HALF_LIFE, POINTS_HALF_LIFE = 3.0, 8.0, 4.0
 #: Gaps beyond this many seconds say no more than the limit does.
-QUALI_GAP_LIMIT, PRACTICE_GAP_LIMIT = 3.0, 4.0
+QUALI_GAP_LIMIT, PRACTICE_GAP_LIMIT, FP3_GAP_LIMIT = 3.0, 4.0, 1.0
 
 #: A driver's points in one race stray this much from their average, and the
 #: average itself may be this far off for the rest of the season.
@@ -43,6 +43,7 @@ DRAWS, SEED = 10_000, 42
 
 QUALI_INPUTS = ["quali_form", "team_quali_form", "fp12_best_delta", "fp12_race_pace_delta",
                 "team_fp12_best_delta", "team_fp12_race_pace_delta"]
+POLE_INPUTS = [*QUALI_INPUTS, "fp3_best_delta"]
 RACE_INPUTS = ["grid", "quali_delta", "race_form", "team_race_form"]
 SPRINT_INPUTS = ["sprint_quali_pos", "sprint_quali_delta", "race_form", "team_race_form"]
 TITLE_INPUTS = ["champ_points_before", "points_form"]
@@ -126,6 +127,8 @@ def sessions(features, milestone, history=None):
     undecided_sprint = undecided & (data.groupby("time")["sprint_quali_pos"].transform("count") == 0)
     if milestone in ("pole", "sprint_pole"):
         inputs = _practice(data)
+        if milestone == "pole":
+            inputs = inputs.assign(fp3_best_delta=_gap(data["fp3_best_delta"], FP3_GAP_LIMIT))
         found = [_session(data, inputs, data["quali_pos"], data["quali_pos"].notna() | undecided)]
         if milestone == "sprint_pole":
             held = data["sprint_quali_pos"].notna() | undecided_sprint
@@ -246,14 +249,18 @@ class Fitted:
 class PlaceOdds:
     """Who comes first (or in the first three) of a session."""
 
-    def __init__(self, features, milestone, history, inputs, depth=1, places=1):
+    def __init__(self, features, milestone, history, inputs, depth=1, places=1, optional=()):
         """`depth`: how many places of each training session to learn from.
-        `places`: 1 for the winner's chances, 3 for the podium's."""
+        `places`: 1 for the winner's chances, 3 for the podium's.
+        `optional`: inputs a weekend may lack. A session where nobody has one
+        is predicted by a model fitted without it, so that the other inputs
+        keep the weight they deserve on their own."""
         self.inputs, self.depth, self.places = inputs, depth, places
         data = sessions(features, milestone, history)
         columns = [c for c in data if c not in ("order", "time", "row")]
-        self.sessions = {}
+        self.sessions, self.used = {}, {}
         for time, rows in data.groupby("time"):
+            self.used[time] = np.array([c not in optional or rows[c].notna().any() for c in columns])
             self.sessions[time] = (centred(rows[columns].to_numpy(float)),
                                    rows["order"].to_numpy(float), rows["row"].to_numpy())
         self.time_of = {}  # when this season's rows are predicted (a sprint before its race)
@@ -286,7 +293,7 @@ class PlaceOdds:
         before = self.times < time
         if not before.any():
             raise ValueError("no training data before this round")
-        x, runs = self.x[before], self.runs[before]
+        x, runs = self.x[before] * self.used[time], self.runs[before]
         scale = x[runs].std(axis=0)
         scale[scale == 0] = 1.0
         beta = fit_weights(x / scale, self.first[before], runs,
