@@ -406,6 +406,32 @@ def test_train_or_load_sample_weight_changes_key_and_reaches_the_fit(monkeypatch
     assert len(list((tmp_path / "models").glob("*.joblib"))) == 2
 
 
+def test_one_way_follows_the_columns():
+    rules = {"grid": 1, "points": -1}
+    assert f1_common.one_way(["points", "laps", "grid"], rules) == [-1, 0, 1]
+    assert f1_common.one_way(["laps"], rules) is None
+
+
+def test_train_or_load_rules_reach_the_tuner_and_the_fit_and_the_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(f1_common, "MODEL_CACHE_DIR", tmp_path / "models")
+    monkeypatch.setattr(f1_common, "TUNE_N_ITER", 2)
+    X, y, rounds = _synthetic_training_set(rounds=4)
+    rules = [1] + [0] * (X.shape[1] - 1)
+    fitted = []
+    original = HistGradientBoostingRegressor.fit
+
+    def _recording_fit(self, X, y, sample_weight=None):
+        fitted.append(self.monotonic_cst)
+        return original(self, X, y, sample_weight=sample_weight)
+
+    monkeypatch.setattr(HistGradientBoostingRegressor, "fit", _recording_fit)
+    f1_common.train_or_load("grid:direct", X, y, rounds, profile="optimized", monotonic=rules)
+    assert len(fitted) > 1 and all(used == rules for used in fitted)
+    fitted.clear()
+    f1_common.train_or_load("grid:direct", X, y, rounds, profile="optimized")
+    assert fitted and all(used is None for used in fitted)
+
+
 def test_tune_hyperparameters_accepts_sample_weights():
     X, y, rounds = _synthetic_training_set(rounds=4, seed=3)
     weights = f1_common.recency_sample_weights(rounds)

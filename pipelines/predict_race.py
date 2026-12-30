@@ -80,6 +80,11 @@ FEATURES = [
     "team_id",
 ]
 
+#: Inputs that may push each model's output one way only (f1_common.one_way), as
+#: in predict_grid. None: the gain was within chance for the race (measured by
+#: experiments/monotonic_constraints).
+ONE_WAY = {"gain": {}, "direct": {}}
+
 RAW_COLUMNS = [
     "round",
     "event",
@@ -411,6 +416,7 @@ def train_model(features, target_round, mode="gain", profile="fast", previous=No
     model, tuned = common.train_or_load(
         f"race:{mode}", X, target, train["round"].to_numpy(),
         profile=profile, categorical_features=categorical,
+        monotonic=common.one_way(used, ONE_WAY[mode]),
         **common.round_fit_options(train["round"].to_numpy()))
     return model, train, used, tuned
 
