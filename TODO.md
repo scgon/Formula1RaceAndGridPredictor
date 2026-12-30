@@ -17,7 +17,6 @@
 - [ ] Telemetry-derived features — top speed / sector-time deltas from practice laps (fastf1 telemetry).
 - [ ] Pit-stop / strategy features for the race pipeline (stop counts, pit-lane times).
 - [ ] Track-specific driver/team history — career quali/race record at the same circuit (some drivers and teams consistently out- or under-perform their season form at particular tracks).
-- [ ] **Exact milestones for 2018-2024** — the milestone models derive those seasons from the race files, which miss the fastest lap of 2018 and of 15 later races and name one car where several retired first together; the official classification (Jolpica) has both.
 - [ ] **Sharper pole milestone** — the qualifying pipeline's blended pick was on pole in 38% of 2023-2026 against the milestone's 33%, though it was behind on 2019-2022 (37% vs 39%); feeding its projection to the milestone model is untested.
 - [ ] **Qualifying-segment features** — retain Q1/Q2/Q3 best times, elimination stage and improvement between segments for pre-race models, rather than reducing qualifying to final position and one best lap.
 - [ ] **Team development trends** — measure changes in each team's pace relative to the field over rolling windows, not just its results. A sustained midfield jump after an upgrade can be hidden by one unlucky finish.

@@ -8,9 +8,8 @@ bundled CSVs only.
 
 The design (milestone_odds.py: the inputs, the half-lives, the penalty, how many
 places to learn from) was chosen on 2019-2022 alone. The seasons to judge it by
-are 2023 onwards, which had no part in that. Before 2025 the first retirement and
-the fastest lap are derived from the race files (predict_extras.past_seasons), so
-rounds whose fastest lap is unknown are left out.
+are 2023 onwards, which had no part in that. Rounds in which nobody is credited
+with a fastest lap are left out.
 
 Log loss is per round over all its drivers, lower is better. `flat` gives every
 driver the same chance.

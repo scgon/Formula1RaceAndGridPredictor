@@ -346,7 +346,7 @@ Each milestone has its own small model (`pipelines/milestone_odds.py`). It score
 
 The pipeline stores its own season CSVs (`data/extras_season_*.csv`) because race-lap data and retirement/fastest-lap definitions are not part of the two main season bundles.
 
-For the seasons before those files start, the milestones are derived from the race and qualifying files.
+Those files are bundled from 2018. For a season without one, the milestones are derived from the race and qualifying files.
 
 The championship model is the one season-level target: it plays out the races left from the standings before the round (points including the era's sprint points) and each driver's recent points. It can also predict before qualifying runs (the standings already exist). Its naive baseline is the current championship leader.
 
@@ -610,7 +610,7 @@ The project includes a `TODO.md` with the active backlog, including ideas such a
 - ensembling the gain/anchor and direct models (done: blended lane — mean of both projections, re-ranked)
 - safety-car and red-flag conditions
 - tyre, telemetry, pit-stop and track-specific history features
-- backfilling the extras bundle, so the milestones of earlier seasons need not be derived
+- backfilling the extras bundle, so the milestones of earlier seasons need not be derived (done: bundled from 2018)
 - prediction history, season scoreboards and CSV downloads in the app
 - shareable run state and a settings-keyed run cache
 - generating the notebooks from the pipeline modules
