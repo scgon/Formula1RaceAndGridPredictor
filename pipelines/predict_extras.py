@@ -26,8 +26,8 @@ knows FP1 and past form, sprint winner also the sprint grid.
 The first-retirement and fastest-lap targets are derived from the laps-completed
 and fastest-lap-rank fields of the official race classification (Jolpica/Ergast),
 which neither of the other two pipelines stores, so this pipeline keeps its own
-season CSV (extras_season_{year}.csv, 2025 onwards). For the seasons before that
-past_seasons derives the milestones from the race and qualifying CSVs.
+season CSV (extras_season_{year}.csv, bundled from 2018). For a season without
+one, past_seasons derives the milestones from the race and qualifying CSVs.
 
 The championship milestone plays out the season's remaining races from the title
 standings before the round (points incl. sprint points) and each driver's recent
@@ -601,7 +601,7 @@ def _bundled_milestones(year):
 
     Those two hold the pole, the winner and the podium. The first retirement is
     the car classified last of the retired ones, since they are ranked by
-    distance (it matches the milestone CSVs in every round of 2025 and 2026, but
+    distance (it never names a car the milestone CSVs do not, but
     names one car where several went out together). The fastest lap shows in the
     points while it earned one; a race where nobody got it stays without."""
     paths = [common.DATA_DIR / f"{name}_season_{year}.csv" for name in ("extras", "quali")]

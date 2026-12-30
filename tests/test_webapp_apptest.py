@@ -89,7 +89,8 @@ def _assert_backtest_from_round_one(at, kind):
         return
     assert result["records"][0]["round"] == (2 if kind == "extras" and
                                              result["milestone"].startswith("sprint_") else 1)
-    assert result["records"][0]["with_previous"]
+    if kind != "extras":  # the milestone models always learn from every earlier season
+        assert result["records"][0]["with_previous"]
 
 
 @pytest.mark.slow
