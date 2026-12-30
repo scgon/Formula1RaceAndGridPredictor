@@ -430,7 +430,7 @@ Championship pipeline features (drivers; a reduced set without the driver-specif
 
 Milestone features vary by target:
 
-- pole and sprint pole: FP1/FP2 pace and recent qualifying, the driver's and the team's
+- pole and sprint pole: FP1/FP2 pace and recent qualifying, the driver's and the team's; pole also the best FP3 lap, once that session has run
 - race winner / podium / fastest lap: grid, gap to pole and recent races, the driver's and the team's
 - first retirement: the race pipeline's retirement odds
 - sprint winner: the winner's inputs, from the sprint's own qualifying

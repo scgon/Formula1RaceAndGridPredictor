@@ -290,9 +290,21 @@ def _bundle(folder, year, **season):
     """A synthetic season's race and qualifying CSVs in `folder`."""
     race = _race_season_raw(year, **season)
     race.to_csv(folder / f"season_{year}.csv", index=False)
-    race.assign(quali_pos=race["grid"], sprint_quali_delta=np.nan).to_csv(
+    race.assign(quali_pos=race["grid"], sprint_quali_delta=np.nan,
+                fp3_best_delta=np.nan).to_csv(
         folder / f"quali_season_{year}.csv", index=False)
     return race
+
+
+def test_each_practice_column_reads_its_own_sessions(monkeypatch):
+    best = {("FP1", "FP2"): 0.1, ("FP3",): 0.2, ("FP1", "FP2", "FP3"): 0.3}
+    monkeypatch.setattr(f1_common, "practice_features",
+                        lambda _year, _round, sessions, mirror_only=False: pd.DataFrame(
+                            {"fp_race_pace_delta": [0.0], "fp_laps": [1],
+                             "fp_best_delta": [best[tuple(sessions)]]}, index=["4"]))
+    frame = pd.DataFrame({"driver_number": ["4"]}).reindex(columns=predict_extras.RAW_COLUMNS)
+    row = predict_extras.merge_practice(frame, 2026, 1).iloc[0]
+    assert (row["fp12_best_delta"], row["fp3_best_delta"], row["fp_best_delta"]) == (0.1, 0.2, 0.3)
 
 
 def test_past_seasons_pools_the_earlier_seasons(tmp_path, monkeypatch):
@@ -319,7 +331,8 @@ def test_past_seasons_derive_the_milestones_the_race_files_do_not_store(tmp_path
     race.loc[second & race["driver"].isin(["DDD", "EEE"]), "status"] = "Retired"
     race.loc[second & (race["driver"] == "FFF"), "status"] = "Did not start"  # classified last
     race.to_csv(tmp_path / "season_2023.csv", index=False)
-    race.assign(quali_pos=race["grid"], sprint_quali_delta=np.nan).to_csv(
+    race.assign(quali_pos=race["grid"], sprint_quali_delta=np.nan,
+                fp3_best_delta=np.nan).to_csv(
         tmp_path / "quali_season_2023.csv", index=False)
     pool = predict_extras.past_seasons(2024)
     found = {m: list(zip(*pool.loc[pool[m] == 1, ["round", "driver"]].to_numpy().T))
