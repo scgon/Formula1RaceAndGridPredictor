@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SELF = "scripts/comment_on_deploy.py"
-SITE = "https://f1-predictions.scgon.workers.dev"
+SITE = "https://f1-predictions.scgon.dev"
 BOT = "github-actions[bot]"  # anyone can write a marker; only the bot's count
 MARKER = "<!-- site-deploy: {} -->"
 LIVE, FAILED, FIXED = (MARKER.format(kind) for kind in ("live", "failed", "fixed"))
