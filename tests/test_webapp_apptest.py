@@ -136,13 +136,14 @@ def test_quali_page_full_run_on_a_completed_round():
 @pytest.mark.slow
 @pytest.mark.parametrize("page, kind", [("page_race.py", "race"), ("page_quali.py", "grid")])
 def test_first_round_runs_on_the_previous_season(page, kind):
+    # the newest bundled season: from January until its first race, the page
+    # opens on a new season that has no completed round (or no calendar) yet
     at = AppTest.from_file(str(PAGES / page), default_timeout=900)
     at.run()
+    at.sidebar.selectbox(key=f"{kind}_season").set_value(max(wc.bundled_years(kind)))
+    at.run()  # re-render the target selectbox with the chosen season's rounds
     target = at.sidebar.selectbox(key=f"{kind}_target")
-    first = next(o for o in target.options if o.startswith("Round 1 "))
-    if "(completed)" not in first:
-        pytest.skip("the season has not started")
-    target.set_value(first)
+    target.set_value(next(o for o in target.options if o.startswith("Round 1 ")))
     at.sidebar.button(key=f"{kind}_run").click()
     at.run()
     assert not at.exception and not at.error
