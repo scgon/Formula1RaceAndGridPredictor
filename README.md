@@ -5,7 +5,7 @@ A Python project that predicts Formula 1 race results, qualifying grids, final c
 [![Tests](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml/badge.svg)](https://github.com/scgon/Formula1RaceAndGridPredictor/actions/workflows/tests.yml)
 [![Cloudflare deploy](https://img.shields.io/github/deployments/scgon/Formula1RaceAndGridPredictor/cloudflare?label=Cloudflare%20deploy)](https://github.com/scgon/Formula1RaceAndGridPredictor/deployments)
 
-Predictions site: https://f1-predictions.scgon.workers.dev (updated every six hours)
+Predictions site: https://f1-predictions.scgon.dev (updated every six hours)
 
 Live app: https://formula1predictions.streamlit.app (run any season, round and model setting yourself)
 
