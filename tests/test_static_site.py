@@ -49,6 +49,18 @@ def test_every_feature_has_a_readable_name():
     assert set(names) == features
 
 
+@pytest.mark.parametrize("page", sorted(set(PAGES.values())))
+def test_pages_import_what_they_use_from_common(page):
+    """A missing import only fails in the browser, once the page draws that part."""
+    exported = set(re.findall(r"^export (?:async )?(?:function|const) (\w+)", _script("common"), re.M))
+    script = _script(page)
+    imports = re.search(r"^import \{(.*?)\} from \"\./common\.js\";", script, re.M | re.S)
+    body = script.replace(imports[0], "")
+    called = {name for name in exported if re.search(rf"(?<![\w.]){name}\(", body)}
+    own = set(re.findall(r"\b(?:function|const|let) (\w+)", body))
+    assert called - own <= {name.strip() for name in imports[1].split(",")}
+
+
 @pytest.mark.parametrize("page", ["race", "qualifying"])
 def test_pages_offer_the_training_seasons(page):
     script = _script(page)

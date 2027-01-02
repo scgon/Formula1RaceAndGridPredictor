@@ -1,6 +1,6 @@
 // The qualifying page: the predicted order against the last qualifying and the result.
-import { asphalt, byPosition, callPointsChart, compared, driverTag, firstChart, footer, h, build, importance, lineChart, lineKey, modelState,
-  modelSwitch, openerNotice, openIndex, orderChart, percent, place, plural, POINTS, rulesLink, scoreTable, SHADES, show,
+import { asphalt, byPosition, callPointsChart, compared, driverTag, earlyRounds, firstChart, footer, h, build, importance, lineChart, lineKey,
+  modelState, modelSwitch, openerNotice, openIndex, orderChart, percent, place, plural, POINTS, rulesLink, scoreTable, SHADES, show,
   sortableTable, start, table, td, th, tooEarly, topThree, total, trainedOn, withPrevious } from "./common.js";
 
 const MODELS = {
